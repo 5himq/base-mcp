@@ -117,3 +117,6 @@ BASE MCP / BASE API / ネットショップ AI / EC AI連携 / Claude BASE / Cur
 
 ## English Overview
 base-mcp-jp is a Japanese-first MCP (Model Context Protocol) server for BASE (thebase.com), a Japanese e-commerce platform. It lets Claude Desktop, Cursor, and other AI clients check items, stock, orders, and sales summaries in Japanese. Local stdio execution, read-only by default, personal information masked by default. Unofficial open-source project, not affiliated with BASE, Inc.
+
+## Slack / Discord 通知連携
+環境変数 `BASE_MCP_WEBHOOK_URL` にSlackまたはDiscordのIncoming Webhook URLを設定すると、`notify_low_stock` ツールで在庫僅少・売り切れを通知できます。未発送チェックと組み合わせて日次運用に使えます。
