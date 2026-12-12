@@ -33,12 +33,12 @@ describe("ツール一覧", () => {
   it("読み取り専用7ツールが日本語説明付きで登録されている", async () => {
     const { tools } = await mcp.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
-      ["get_item", "get_shop", "list_categories", "list_items", "low_stock_items",
-        "notify_low_stock", "sales_summary", "search_orders"].sort(),
+      ["create_item_draft", "get_item", "get_shop", "list_categories", "list_items", "low_stock_items",
+        "notify_low_stock", "sales_summary", "search_orders", "shop_insights"].sort(),
     );
     for (const t of tools) {
       expect(t.description).toMatch(/[ぁ-んァ-ヶ一-龠]/);
-      if (t.name !== "notify_low_stock") expect(t.annotations?.readOnlyHint).toBe(true);
+      if (!["notify_low_stock", "create_item_draft"].includes(t.name)) expect(t.annotations?.readOnlyHint).toBe(true);
     }
   });
 });
@@ -135,5 +135,50 @@ describe("low_stock_items（在庫僅少抽出）", () => {
   it("include_hidden=false で非公開商品を除外できる", async () => {
     const { data } = await callTool("low_stock_items", { threshold: 5, include_hidden: false });
     expect(data.low_stock_count).toBe(2);
+  });
+});
+
+describe("shop_insights（分析提案）", () => {
+  it("改善提案を日本語で返す", async () => {
+    const { data } = await callTool("shop_insights");
+    expect(data.item_count).toBe(3);
+    expect(data.hidden_count).toBe(1);
+    expect(data.sales.undispatched_count).toBe(1);
+    expect(data.recommendations.join(" ")).toContain("未発送");
+  });
+});
+
+describe("create_item_draft（非公開固定）", () => {
+  it("confirmなしはdry-runで作成しない", async () => {
+    const before = calls.filter((c) => c.method === "POST" && c.url.endsWith("/api/items")).length;
+    const { data } = await callTool("create_item_draft", { name: "新商品", price: 1200 });
+    expect(data.dry_run).toBe(true);
+    expect(data.payload.visible).toBe(false);
+    expect(calls.filter((c) => c.method === "POST" && c.url.endsWith("/api/items")).length).toBe(before);
+  });
+  it("書き込み無効時はconfirmでも作成しない", async () => {
+    delete process.env.BASE_MCP_ENABLE_WRITE;
+    const { isError, text } = await callTool("create_item_draft", { name: "新商品", price: 1200, confirm: true });
+    expect(isError).toBe(true);
+    expect(text).toContain("BASE_MCP_ENABLE_WRITE");
+  });
+  it("有効化時は非公開で作成する", async () => {
+    process.env.BASE_MCP_ENABLE_WRITE = "1";
+    const { data } = await callTool("create_item_draft", { name: "新商品", price: 1200, stock: 5, confirm: true });
+    delete process.env.BASE_MCP_ENABLE_WRITE;
+    expect(data.created_visible).toBe(false);
+    expect(data.item.visible).toBe(false);
+    const call = calls.filter((c) => c.method === "POST" && c.url.endsWith("/api/items")).at(-1);
+    expect((call?.body as { visible: boolean }).visible).toBe(false);
+  });
+});
+
+describe("compact（出力軽量化）", () => {
+  it("list_items compactは重いフィールドを落とす", async () => {
+    const { data, text } = await callTool("list_items", { compact: true });
+    expect(data[0].detail).toBeUndefined();
+    expect(data[0].variations).toBeUndefined();
+    expect(data[0].variations_count).toBe(2);
+    expect(text).not.toContain("\n  ");
   });
 });
