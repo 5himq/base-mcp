@@ -33,11 +33,12 @@ describe("ツール一覧", () => {
   it("読み取り専用7ツールが日本語説明付きで登録されている", async () => {
     const { tools } = await mcp.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
-      ["get_item", "get_shop", "list_categories", "list_items", "low_stock_items", "sales_summary", "search_orders"].sort(),
+      ["get_item", "get_shop", "list_categories", "list_items", "low_stock_items",
+        "notify_low_stock", "sales_summary", "search_orders"].sort(),
     );
     for (const t of tools) {
       expect(t.description).toMatch(/[ぁ-んァ-ヶ一-龠]/);
-      expect(t.annotations?.readOnlyHint).toBe(true);
+      if (t.name !== "notify_low_stock") expect(t.annotations?.readOnlyHint).toBe(true);
     }
   });
 });
