@@ -12,14 +12,14 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { BaseClient, BaseApiError } from "./client.js";
 import { maskPersonalInfo } from "./masking.js";
-import { summarizeSales, findLowStock, analyzeShop, findUndispatched, analyzeCustomers, type OrderSummaryLike, type ItemLike } from "./analysis.js";
+import { summarizeSales, findLowStock, analyzeShop, findUndispatched, analyzeCustomers, analyzeBestSellers, analyzeCategories, analyzeCampaign, analyzeSeasonality, buildSalesReport, type OrderSummaryLike, type ItemLike, type OrderDetailLike } from "./analysis.js";
 import { sendWebhook } from "./webhook.js";
 import { suggestItemCopy, suggestPrice } from "./suggest.js";
 import { createHash } from "node:crypto";
 import { compactValue } from "./compact.js";
 
 export const SERVER_NAME = "base-mcp-jp";
-export const SERVER_VERSION = "0.3.0";
+export const SERVER_VERSION = "0.4.0";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -80,6 +80,20 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
       if (page === maxPages) truncated = true;
     }
     return { orders, truncated };
+  }
+
+  async function fetchOrderDetails(orders: OrderSummaryLike[], maxDetails: number): Promise<OrderDetailLike[]> {
+    const targets = orders.filter((o) => o.status !== "cancelled").slice(0, maxDetails);
+    const details: OrderDetailLike[] = [];
+    for (const o of targets) details.push(await client.get<OrderDetailLike>(`/api/orders/${encodeURIComponent(o.unique_key)}`));
+    return details;
+  }
+  function writeGate(confirm?: boolean): ToolResult | null {
+    if (!confirm) return null;
+    if (process.env.BASE_MCP_ENABLE_WRITE !== "1") {
+      return err(new Error("書き込みは無効です。環境変数 BASE_MCP_ENABLE_WRITE=1 を設定し、必要なスコープのトークンを使ってください。"));
+    }
+    return null;
   }
 
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
@@ -664,6 +678,216 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     },
   );
 
+
+  server.registerTool("get_order", {
+    title: "注文詳細取得",
+    description: "注文キーで注文明細・配送・決済内訳を取得します。注文者情報は既定でマスキングされ、環境変数BASE_MCP_UNMASK=1許可時のみそのまま返します。必要なスコープ: orders.read。",
+    inputSchema: {
+      unique_key: z.string().min(1).max(64).describe("注文キー。search_ordersで確認できます。"),
+      include_personal_info: z.boolean().optional().describe("trueでも環境変数許可がない限りマスキングされます。"),
+      compact: z.boolean().optional(),
+    }, annotations: readOnly,
+  }, async (args) => {
+    try {
+      const data = await client.get(`/api/orders/${encodeURIComponent(args.unique_key)}`);
+      const masked = args.include_personal_info && process.env.BASE_MCP_UNMASK === "1" ? data : maskPersonalInfo(data);
+      return ok(maybeCompact(masked, args.compact));
+    } catch (e) { return err(e); }
+  });
+
+  server.registerTool("list_item_images", {
+    title: "商品画像一覧取得", description: "商品の画像一覧を取得します。画像不足チェックや並び順確認に使ってください。必要なスコープ: items.read。",
+    inputSchema: { item_id: z.number().int().min(0) }, annotations: readOnly,
+  }, async (args) => { try { return ok(await client.get(`/api/items/${args.item_id}/images`)); } catch (e) { return err(e); } });
+
+  server.registerTool("list_item_variations", {
+    title: "商品種類一覧取得", description: "商品の種類（バリエーション）一覧と種類別在庫を取得します。必要なスコープ: items.read。",
+    inputSchema: { item_id: z.number().int().min(0) }, annotations: readOnly,
+  }, async (args) => { try { return ok(await client.get(`/api/items/${args.item_id}/variations`)); } catch (e) { return err(e); } });
+
+  server.registerTool("get_category", {
+    title: "カテゴリ詳細取得", description: "カテゴリIDでカテゴリ詳細を取得します。必要なスコープ: items.read。",
+    inputSchema: { category_id: z.number().int().min(0) }, annotations: readOnly,
+  }, async (args) => { try { return ok(await client.get(`/api/item_categories/${args.category_id}`)); } catch (e) { return err(e); } });
+
+  server.registerTool("list_delivery_companies", {
+    title: "配送業者一覧取得", description: "発送時に指定できる配送業者一覧を取得します。必要なスコープ: orders.read。",
+    inputSchema: {}, annotations: readOnly,
+  }, async () => { try { return ok(await client.get("/api/delivery_companies")); } catch (e) { return err(e); } });
+
+  server.registerTool("update_stock", {
+    title: "在庫設定（要有効化）",
+    description: "商品本体または種類の在庫数を絶対値で設定します。環境変数BASE_MCP_ENABLE_WRITE=1とconfirm=trueの二段階が必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
+    inputSchema: {
+      item_id: z.number().int().min(1), count: z.number().int().min(0).max(100000),
+      variation_id: z.number().int().min(0).optional().describe("種類を持つ商品では必須。"),
+      confirm: z.boolean().optional(),
+    }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  }, async (args) => {
+    try {
+      const payload = { count: args.count, ...(args.variation_id !== undefined ? { variation_id: args.variation_id } : {}) };
+      if (!args.confirm) return ok({ dry_run: true, item_id: args.item_id, payload, note: "プレビューです。実行するにはconfirm=trueを指定してください。" });
+      const gate = writeGate(args.confirm); if (gate) return gate;
+      return ok({ dry_run: false, result: await client.put(`/api/items/${args.item_id}/stock`, payload) });
+    } catch (e) { return err(e); }
+  });
+
+  server.registerTool("update_item", {
+    title: "商品編集（要有効化）",
+    description: "商品名・説明文・商品コード・価格・同時購入上限を編集します。指定した項目だけ変更します。価格指定時は適用中のセール割引が解除されます。環境変数BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
+    inputSchema: {
+      item_id: z.number().int().min(1),
+      name: z.string().min(1).max(255).optional(),
+      detail: z.string().max(65535).nullable().optional(),
+      identifier: z.string().max(50).regex(/^[a-zA-Z0-9_-]+$/).nullable().optional(),
+      price: z.number().int().min(50).max(100000000).optional(),
+      quantity_limit: z.number().int().min(1).max(100).nullable().optional(),
+      confirm: z.boolean().optional(),
+    }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  }, async (args) => {
+    try {
+      const { item_id, confirm, ...payload } = args;
+      if (Object.keys(payload).length === 0) return err(new Error("変更する項目を1つ以上指定してください。"));
+      if (!confirm) return ok({ dry_run: true, item_id, payload, warning: payload.price !== undefined ? "価格変更でセール割引が解除されます。" : null });
+      const gate = writeGate(confirm); if (gate) return gate;
+      return ok({ dry_run: false, result: await client.post(`/api/items/${item_id}`, payload) });
+    } catch (e) { return err(e); }
+  });
+
+  server.registerTool("create_category", {
+    title: "カテゴリ作成（要有効化）",
+    description: "カテゴリを作成します。環境変数BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / item_categories.write。",
+    inputSchema: {
+      name: z.string().min(1).max(30),
+      parent_id: z.number().int().min(0).nullable().optional(),
+      confirm: z.boolean().optional(),
+    }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  }, async (args) => {
+    try {
+      const payload = { name: args.name, ...(args.parent_id !== undefined ? { parent_id: args.parent_id } : {}) };
+      if (!args.confirm) return ok({ dry_run: true, payload });
+      const gate = writeGate(args.confirm); if (gate) return gate;
+      return ok({ dry_run: false, result: await client.post("/api/item_categories", payload) });
+    } catch (e) { return err(e); }
+  });
+
+  server.registerTool("set_shop_memo", {
+    title: "注文ショップメモ更新（要有効化）",
+    description: "注文のショップ内部メモを設定します。空文字で削除します。購入者へメールは送られません。環境変数BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: orders.read / orders.update。",
+    inputSchema: {
+      unique_key: z.string().min(1).max(64), text: z.string().max(1000), confirm: z.boolean().optional(),
+    }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  }, async (args) => {
+    try {
+      if (!args.confirm) return ok({ dry_run: true, unique_key: args.unique_key, text_length: args.text.length });
+      const gate = writeGate(args.confirm); if (gate) return gate;
+      const result = await client.put(`/api/orders/${encodeURIComponent(args.unique_key)}/shop_memo`, { text: args.text });
+      return ok({ dry_run: false, result: result ?? { updated: true } });
+    } catch (e) { return err(e); }
+  });
+
+  const periodSchema = {
+    ordered_from_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    ordered_to_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    max_pages: z.number().int().min(1).max(20).optional(),
+  };
+
+  server.registerTool("best_sellers", {
+    title: "売れ筋・死に筋分析",
+    description: "注文明細を取得して商品別売上ランキングと、期間内に売れなかった公開在庫（死に筋候補）を集計します。明細取得は注文件数分のAPI呼び出しになるためmax_order_detailsで上限を指定してください。必要なスコープ: orders.read / items.read。",
+    inputSchema: { ...periodSchema, max_order_details: z.number().int().min(1).max(200).optional().describe("明細取得する注文の上限（既定50）。"), max_items: z.number().int().min(1).max(1000).optional() },
+    annotations: readOnly,
+  }, async (args) => {
+    try {
+      const { orders, truncated } = await fetchOrders(client, args.ordered_from_date, args.ordered_to_date, args.max_pages ?? 5);
+      const details = await fetchOrderDetails(orders, args.max_order_details ?? 50);
+      const items = await fetchItems(client, args.max_items ?? 200);
+      return ok({ ...analyzeBestSellers(details, items), fetched_orders: orders.length, truncated });
+    } catch (e) { return err(e); }
+  });
+
+  server.registerTool("category_insights", {
+    title: "カテゴリ別分析",
+    description: "カテゴリ別の商品数・在庫金額・説明文/画像不足を集計します。max_order_detailsを指定すると注文明細からカテゴリ別売上も集計します。必要なスコープ: items.read / orders.read。",
+    inputSchema: { ...periodSchema, max_items: z.number().int().min(1).max(1000).optional(), max_order_details: z.number().int().min(0).max(200).optional().describe("0で明細取得なし（既定0）。") },
+    annotations: readOnly,
+  }, async (args) => {
+    try {
+      const items = await fetchItems(client, args.max_items ?? 200);
+      let details: OrderDetailLike[] = [];
+      if ((args.max_order_details ?? 0) > 0) {
+        const { orders } = await fetchOrders(client, args.ordered_from_date, args.ordered_to_date, args.max_pages ?? 5);
+        details = await fetchOrderDetails(orders, args.max_order_details!);
+      }
+      return ok(analyzeCategories(items as never, details));
+    } catch (e) { return err(e); }
+  });
+
+  server.registerTool("campaign_report", {
+    title: "キャンペーン・流入分析",
+    description: "クーポン/コイン割引の利用状況、流入元ドメイン、注文経路別売上を集計します。キャンペーン期間を指定して前後比較に使ってください。必要なスコープ: orders.read。",
+    inputSchema: periodSchema, annotations: readOnly,
+  }, async (args) => {
+    try {
+      const { orders, truncated } = await fetchOrders(client, args.ordered_from_date, args.ordered_to_date, args.max_pages ?? 5);
+      return ok({ ...analyzeCampaign(orders as OrderDetailLike[]), truncated });
+    } catch (e) { return err(e); }
+  });
+
+  server.registerTool("seasonal_forecast", {
+    title: "月別・曜日別推移と単純見込み",
+    description: "月別・曜日別売上推移と直近月平均による翌月見込みを返します。単純平均の目安であり、イベント等の要因は含みません。必要なスコープ: orders.read。",
+    inputSchema: periodSchema, annotations: readOnly,
+  }, async (args) => {
+    try {
+      const { orders, truncated } = await fetchOrders(client, args.ordered_from_date, args.ordered_to_date, args.max_pages ?? 5);
+      return ok({ ...analyzeSeasonality(orders), truncated });
+    } catch (e) { return err(e); }
+  });
+
+  server.registerTool("sales_report", {
+    title: "売上レポート生成（Markdown/CSV）",
+    description: "売上・未発送・クーポン・日別/月別推移をMarkdownまたはCSVレポートとして生成します。個人情報は含みません。定期レポートの材料に使ってください。必要なスコープ: orders.read。",
+    inputSchema: { ...periodSchema, format: z.enum(["markdown", "csv"]).optional() },
+    annotations: readOnly,
+  }, async (args) => {
+    try {
+      const { orders, truncated } = await fetchOrders(client, args.ordered_from_date, args.ordered_to_date, args.max_pages ?? 5);
+      return ok({ format: args.format ?? "markdown", truncated, report: buildSalesReport(orders as OrderDetailLike[], args.format ?? "markdown") });
+    } catch (e) { return err(e); }
+  });
+
+  server.registerTool("competitor_price_check", {
+    title: "競合価格ポジション確認",
+    description: "自商品価格と、利用者が調べた競合価格一覧を比較し、中央値との差と位置づけを返します。競合サイトの自動取得はしません。",
+    inputSchema: {
+      item_id: z.number().int().min(0).optional(),
+      own_price: z.number().int().min(1).optional(),
+      competitor_prices: z.array(z.number().int().min(1)).min(1).max(100),
+    }, annotations: readOnly,
+  }, async (args) => {
+    try {
+      let own = args.own_price;
+      if (own === undefined && args.item_id !== undefined) {
+        const item = await client.get<{ price?: number }>(`/api/items/${args.item_id}`);
+        own = item.price;
+      }
+      if (!own) return err(new Error("own_price か item_id のどちらかが必要です。"));
+      const sorted = [...args.competitor_prices].sort((a, b) => a - b);
+      const median = sorted[Math.floor(sorted.length / 2)];
+      const cheaper = sorted.filter((p) => p < own!).length;
+      return ok({
+        own_price: own, competitor_count: sorted.length,
+        competitor_min: sorted[0], competitor_median: median, competitor_max: sorted[sorted.length - 1],
+        diff_from_median_yen: own - median,
+        diff_from_median_percent: Math.round((own - median) / median * 1000) / 10,
+        cheaper_competitors: cheaper,
+        position: own < median ? "中央値より安い" : own > median ? "中央値より高い" : "中央値と同額",
+        note: "競合価格は利用者入力です。自動取得・価格の断定はしません。",
+      });
+    } catch (e) { return err(e); }
+  });
+
   server.registerPrompt("daily_sales_report", { description: "今日の売上・未発送をまとめる" }, async () => ({
     messages: [{ role: "user", content: { type: "text", text: "sales_summaryで直近7日の売上を集計し、未発送注文があれば一覧で教えてください。" } }],
   }));
@@ -678,6 +902,12 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
   }));
   server.registerPrompt("copy_help", { description: "商品説明の改善相談" }, async () => ({
     messages: [{ role: "user", content: { type: "text", text: "suggest_item_copyでタイトル候補と説明文下書きを作り、不足情報を指摘してください。" } }],
+  }));
+  server.registerPrompt("monthly_report", { description: "月次レポートを作る" }, async () => ({
+    messages: [{ role: "user", content: { type: "text", text: "sales_reportで今月のMarkdownレポートを作り、campaign_reportとseasonal_forecastで補足してください。" } }],
+  }));
+  server.registerPrompt("best_sellers_check", { description: "売れ筋と死に筋を確認する" }, async () => ({
+    messages: [{ role: "user", content: { type: "text", text: "best_sellersで売れ筋ランキングと死に筋候補を確認し、補充・告知の優先順位を提案してください。" } }],
   }));
   server.registerPrompt("low_stock_alert", { description: "在庫僅少・売り切れを確認する" }, async () => ({
     messages: [{ role: "user", content: { type: "text", text: "low_stock_itemsで在庫5以下の商品を確認し、補充優先順位を提案してください。" } }],

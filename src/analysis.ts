@@ -296,3 +296,173 @@ export function analyzeCustomers(
     note: "顧客はハッシュ化IDでのみ表示します。氏名・住所・メールアドレスそのものは返しません。",
   };
 }
+
+export interface OrderLineLike {
+  item_id: number;
+  title?: string;
+  variation?: string | null;
+  price?: number;
+  amount?: number;
+  total?: number;
+  status?: string;
+}
+export interface OrderDetailLike extends OrderSummaryLike {
+  lines?: OrderLineLike[];
+  via?: string;
+  referrer?: { site_domain?: string | null } | null;
+  amounts?: OrderSummaryLike["amounts"] & {
+    coupon_discount?: { amount?: number };
+    coin_discount?: { amount?: number };
+  };
+}
+
+/** 注文明細から売れ筋を集計する。キャンセル注文・明細は除外。 */
+export function analyzeBestSellers(details: OrderDetailLike[], items: ItemLike[] = []) {
+  const byItem = new Map<number, { item_id: number; title: string; quantity: number; sales: number; orders: number }>();
+  for (const o of details) {
+    if (o.status === "cancelled") continue;
+    const seen = new Set<number>();
+    for (const line of o.lines ?? []) {
+      if (line.status === "cancelled") continue;
+      const cur = byItem.get(line.item_id) ?? { item_id: line.item_id, title: line.title ?? `商品ID ${line.item_id}`, quantity: 0, sales: 0, orders: 0 };
+      cur.quantity += line.amount ?? 0;
+      cur.sales += line.total ?? (line.price ?? 0) * (line.amount ?? 0);
+      if (!seen.has(line.item_id)) { cur.orders++; seen.add(line.item_id); }
+      byItem.set(line.item_id, cur);
+    }
+  }
+  const ranking = [...byItem.values()].sort((a, b) => b.sales - a.sales || b.quantity - a.quantity);
+  const soldIds = new Set(ranking.map((r) => r.item_id));
+  const deadStock = items
+    .filter((i) => i.visible !== false && i.stock > 0 && !soldIds.has(i.id))
+    .map((i) => ({ item_id: i.id, item_name: i.name, stock: i.stock, price: i.price ?? null, stock_value: (i.price ?? 0) * i.stock }))
+    .sort((a, b) => b.stock_value - a.stock_value);
+  return {
+    analyzed_orders: details.filter((o) => o.status !== "cancelled").length,
+    ranking: ranking.slice(0, 50),
+    dead_stock_candidates: deadStock.slice(0, 50),
+    note: "明細取得できた注文だけの集計です。死に筋候補は期間内に明細がなかった公開在庫あり商品です。",
+  };
+}
+
+interface CategoryItemLike extends ItemDetailLike {
+  categories?: Array<{ id: number; name: string }>;
+}
+
+/** カテゴリ別の商品構成・在庫金額と、明細がある場合のカテゴリ別売上。 */
+export function analyzeCategories(items: CategoryItemLike[], details: OrderDetailLike[] = []) {
+  const itemCats = new Map<number, Array<{ id: number; name: string }>>();
+  const byCat = new Map<string, { category_id: number | null; category_name: string; item_count: number; visible_count: number; hidden_count: number; stock_units: number; stock_value: number; no_detail_count: number; no_image_count: number; sales: number; quantity: number }>();
+  const ensure = (id: number | null, name: string) => {
+    const key = id === null ? "none" : String(id);
+    if (!byCat.has(key)) byCat.set(key, { category_id: id, category_name: name, item_count: 0, visible_count: 0, hidden_count: 0, stock_units: 0, stock_value: 0, no_detail_count: 0, no_image_count: 0, sales: 0, quantity: 0 });
+    return byCat.get(key)!;
+  };
+  for (const item of items) {
+    const cats = item.categories?.length ? item.categories : [{ id: null as unknown as number, name: "カテゴリなし" }];
+    itemCats.set(item.id, item.categories ?? []);
+    for (const cat of cats) {
+      const row = ensure(cat.id ?? null, cat.name);
+      row.item_count++;
+      if (item.visible === false) row.hidden_count++; else row.visible_count++;
+      row.stock_units += item.stock ?? 0;
+      row.stock_value += (item.price ?? 0) * (item.stock ?? 0);
+      if (!item.detail?.trim()) row.no_detail_count++;
+      if (!item.images?.length) row.no_image_count++;
+    }
+  }
+  for (const o of details) {
+    if (o.status === "cancelled") continue;
+    for (const line of o.lines ?? []) {
+      if (line.status === "cancelled") continue;
+      const cats = itemCats.get(line.item_id);
+      const targets = cats?.length ? cats : [{ id: null as unknown as number, name: "カテゴリなし／商品未取得" }];
+      for (const cat of targets) {
+        const row = ensure(cat.id ?? null, cat.name);
+        row.sales += line.total ?? 0;
+        row.quantity += line.amount ?? 0;
+      }
+    }
+  }
+  return {
+    categories: [...byCat.values()].sort((a, b) => b.sales - a.sales || b.stock_value - a.stock_value),
+    analyzed_order_details: details.length,
+    note: details.length ? "複数カテゴリ商品の売上は各カテゴリへ重複計上されます。" : "注文明細未取得のため売上は0です。max_order_detailsを指定するとカテゴリ別売上も集計します。",
+  };
+}
+
+/** キャンペーン観点：クーポン・コイン割引、流入元、注文経路。 */
+export function analyzeCampaign(orders: OrderDetailLike[]) {
+  let couponOrders = 0, couponAmount = 0, coinOrders = 0, coinAmount = 0, sales = 0;
+  const byReferrer: Record<string, { orders: number; sales: number }> = {};
+  const byVia: Record<string, { orders: number; sales: number }> = {};
+  for (const o of orders) {
+    if (o.status === "cancelled") continue;
+    const total = o.amounts?.total ?? 0;
+    sales += total;
+    const coupon = o.amounts?.coupon_discount?.amount ?? 0;
+    const coin = o.amounts?.coin_discount?.amount ?? 0;
+    if (coupon > 0) { couponOrders++; couponAmount += coupon; }
+    if (coin > 0) { coinOrders++; coinAmount += coin; }
+    const ref = o.referrer?.site_domain ?? "記録なし";
+    byReferrer[ref] ??= { orders: 0, sales: 0 }; byReferrer[ref].orders++; byReferrer[ref].sales += total;
+    const via = o.via ?? "default";
+    byVia[via] ??= { orders: 0, sales: 0 }; byVia[via].orders++; byVia[via].sales += total;
+  }
+  const count = orders.filter((o) => o.status !== "cancelled").length;
+  return {
+    order_count: count, total_sales: sales,
+    coupon: { orders: couponOrders, discount_amount: couponAmount, usage_rate_percent: count ? Math.round(couponOrders / count * 1000) / 10 : 0 },
+    coin: { orders: coinOrders, discount_amount: coinAmount, usage_rate_percent: count ? Math.round(coinOrders / count * 1000) / 10 : 0 },
+    by_referrer_domain: byReferrer, by_via: byVia,
+    note: "流入元は記録がある注文だけです。キャンペーン名そのものはAPIから取得できないため、期間指定と組み合わせて比較してください。",
+  };
+}
+
+/** 月別・曜日別推移と、直近月平均による単純な翌月見込み（予測の断定はしない）。 */
+export function analyzeSeasonality(orders: OrderSummaryLike[]) {
+  const byMonth: Record<string, { sales: number; orders: number }> = {};
+  const byWeekday: Record<string, { sales: number; orders: number }> = {};
+  const names = ["日", "月", "火", "水", "木", "金", "土"];
+  for (const o of orders) {
+    if (o.status === "cancelled") continue;
+    const date = jstDate(o.ordered_at);
+    const month = date.slice(0, 7);
+    byMonth[month] ??= { sales: 0, orders: 0 }; byMonth[month].sales += o.amounts?.total ?? 0; byMonth[month].orders++;
+    const wd = names[new Date(`${date}T00:00:00Z`).getUTCDay()];
+    byWeekday[wd] ??= { sales: 0, orders: 0 }; byWeekday[wd].sales += o.amounts?.total ?? 0; byWeekday[wd].orders++;
+  }
+  const months = Object.keys(byMonth).sort();
+  const recent = months.slice(-3).map((m) => byMonth[m].sales);
+  const estimate = recent.length ? Math.round(recent.reduce((a, b) => a + b, 0) / recent.length) : 0;
+  return {
+    by_month: byMonth, by_weekday: byWeekday,
+    next_month_simple_estimate: estimate,
+    estimate_basis: recent.length ? `直近${recent.length}か月の売上平均` : "データなし",
+    note: "単純平均による目安です。イベント・新刊・セール等の要因は含みません。季節性の判定には12か月以上のデータが必要です。",
+  };
+}
+
+/** Markdown / CSV レポート生成（個人情報なし）。 */
+export function buildSalesReport(orders: OrderDetailLike[], format: "markdown" | "csv" = "markdown"): string {
+  const s = summarizeSales(orders);
+  const campaign = analyzeCampaign(orders);
+  const season = analyzeSeasonality(orders);
+  if (format === "csv") {
+    const rows = [["date", "sales", "orders"], ...Object.entries(s.by_date).sort().map(([d, v]) => [d, String(v.sales), String(v.orders)])];
+    return rows.map((r) => r.join(",")).join("\n") + "\n";
+  }
+  const lines = [
+    "# 売上レポート", "",
+    `- 売上合計: ${s.total_sales.toLocaleString("ja-JP")}円`,
+    `- 注文件数: ${s.order_count}件（キャンセル${s.cancelled_count}件）`,
+    `- 平均注文単価: ${s.average_order_value.toLocaleString("ja-JP")}円`,
+    `- 未発送: ${s.undispatched_count}件`,
+    `- クーポン利用: ${campaign.coupon.orders}件 / 割引${campaign.coupon.discount_amount.toLocaleString("ja-JP")}円`,
+    "", "## 日別売上", "", "| 日付 | 売上 | 件数 |", "|---|---:|---:|",
+    ...Object.entries(s.by_date).sort().map(([d, v]) => `| ${d} | ${v.sales.toLocaleString("ja-JP")}円 | ${v.orders} |`),
+    "", "## 月別売上", "", "| 月 | 売上 | 件数 |", "|---|---:|---:|",
+    ...Object.entries(season.by_month).sort().map(([m, v]) => `| ${m} | ${v.sales.toLocaleString("ja-JP")}円 | ${v.orders} |`),
+  ];
+  return lines.join("\n") + "\n";
+}

@@ -74,9 +74,19 @@ export class BaseClient {
     return this.request<T>("GET", qs ? `${path}?${qs}` : path);
   }
 
-  /** POST リクエスト（注文検索のような読み取り系POSTにのみ使う）。 */
+  /** POST リクエスト。 */
   async post<T>(path: string, body: unknown): Promise<T> {
     return this.request<T>("POST", path, body);
+  }
+
+  /** PUT リクエスト（在庫設定・ショップメモ等の安全な書き込みに使う）。 */
+  async put<T>(path: string, body?: unknown): Promise<T> {
+    return this.request<T>("PUT", path, body);
+  }
+
+  /** DELETE リクエスト。現時点ではツールから公開していない（将来の明示有効化用）。 */
+  async delete<T>(path: string): Promise<T> {
+    return this.request<T>("DELETE", path);
   }
 
   private request<T>(method: string, path: string, body?: unknown): Promise<T> {

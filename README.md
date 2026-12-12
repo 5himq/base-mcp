@@ -11,7 +11,9 @@
 - **読み取り専用デフォルト＋個人情報マスキング**：初期版は読み取り専用ツールのみ。注文者情報（氏名・住所・電話・メール）は既定でマスキングされ、明示指定したときだけ表示されます。
 - **分析ワークフロー**：BASE API にない売上集計（日別・決済手段別・未発送一覧）と在庫僅少抽出をローカル計算で補います。同人・クリエイターのイベント前在庫チェックや未発送見落とし防止に使えます。
 
-## できること（v0.3.0）
+## できること（v0.4.0）
+
+![デモ](docs/demo.gif)
 
 | ツール | 内容 | 必要なスコープ |
 |---|---|---|
@@ -31,8 +33,21 @@
 | `suggest_item_copy` | 商品説明・SEOタイトル補助 | `items.read`（任意） |
 | `suggest_price` | 価格提案（損益分岐・利益率） | 不要 |
 | `customer_insights` | リピーター分析（ハッシュ化IDのみ） | `orders.read` |
+| `get_order` | 注文詳細（明細・配送・決済、マスキング既定） | `orders.read` |
+| `list_item_images` / `list_item_variations` | 商品画像・種類一覧 | `items.read` |
+| `get_category` / `list_delivery_companies` | カテゴリ詳細・配送業者一覧 | `items.read` / `orders.read` |
+| `update_stock` | 在庫設定（要有効化・dry-run既定） | `items.update` |
+| `update_item` | 商品編集（要有効化・dry-run既定） | `items.update` |
+| `create_category` | カテゴリ作成（要有効化・dry-run既定） | `item_categories.write` |
+| `set_shop_memo` | 注文ショップメモ更新（要有効化） | `orders.update` |
+| `best_sellers` | 売れ筋ランキング・死に筋候補 | `orders.read` / `items.read` |
+| `category_insights` | カテゴリ別分析・カテゴリ別売上 | `items.read` / `orders.read` |
+| `campaign_report` | クーポン・流入元・経路別分析 | `orders.read` |
+| `seasonal_forecast` | 月別・曜日別推移と単純見込み | `orders.read` |
+| `sales_report` | Markdown/CSV売上レポート生成 | `orders.read` |
+| `competitor_price_check` | 競合価格ポジション確認（入力比較） | 不要 |
 
-書き込みは商品下書き作成（非公開固定）のみで、環境変数 `BASE_MCP_ENABLE_WRITE=1` と `confirm: true` の二段階が必要です。更新・削除・公開切替・発送・キャンセルは未実装です。設計方針は [docs/design-notes.md](docs/design-notes.md) を参照してください。
+書き込みは商品下書き作成（非公開固定）・在庫設定・商品編集・カテゴリ作成・ショップメモのみで、全て環境変数 `BASE_MCP_ENABLE_WRITE=1` と `confirm: true` の二段階が必要です（省略時はプレビュー）。削除・公開切替・発送・キャンセルは意図的に未公開です。全37エンドポイントの対応状況は [docs/api-coverage.md](docs/api-coverage.md)、設計方針は [docs/design-notes.md](docs/design-notes.md) を参照してください。
 
 一覧系ツールには `compact: true` の軽量出力（トークン節約）があります。
 
@@ -139,3 +154,9 @@ base-mcp-jp is a Japanese-first MCP (Model Context Protocol) server for BASE (th
 
 ## 多店舗
 環境変数 `BASE_MCP_SHOPS` に店舗エイリアスをカンマ区切りで並べ、各トークンを `BASE_MCP_TOKEN_<エイリアス大文字>` に設定すると、`multi_shop_summary` で複数ショップの売上・未発送・在庫僅少を横断集計できます。
+
+## 定期レポート
+`scripts/daily-report.mjs` で売上・未発送・在庫僅少をcronやGitHub Actionsから定期通知できます。手順は [docs/scheduled-report.md](docs/scheduled-report.md) を参照してください。
+
+## 活用事例
+[docs/case-study.md](docs/case-study.md) に想定例と実事例テンプレートがあります。

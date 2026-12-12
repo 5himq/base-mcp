@@ -70,7 +70,7 @@ export const mockOrders = [
     status: "ordered",
     ordered_at: "2026-12-10T15:30:00Z", // JST 2026-12-11 00:30
     item_count: 2,
-    amounts: { subtotal: 3000, shipping_fee: 500, total: 3500 },
+    amounts: { subtotal: 3000, shipping_fee: 500, total: 3500, coupon_discount: { amount: 500 }, coin_discount: { amount: 0 } }, via: "default", referrer: { site_domain: "example.jp" },
     delivery: { dispatched_at: null },
     payment: { method: "creditcard" },
     customer: {
@@ -92,7 +92,7 @@ export const mockOrders = [
     status: "dispatched",
     ordered_at: "2026-12-10T01:00:00Z", // JST 2026-12-10 10:00
     item_count: 1,
-    amounts: { subtotal: 800, shipping_fee: 0, total: 800 },
+    amounts: { subtotal: 800, shipping_fee: 0, total: 800, coupon_discount: { amount: 0 }, coin_discount: { amount: 0 } }, via: "default", referrer: null,
     delivery: { dispatched_at: "2026-12-11T00:00:00Z" },
     payment: { method: "paypay" },
     customer: {
@@ -133,6 +133,12 @@ export const mockOrders = [
   },
 ];
 
+export const mockOrderDetails: Record<string, unknown> = {
+  ORDER001: { ...mockOrders[0], lines: [{ id: 1, item_id: 101, title: "アクリルスタンド", price: 1500, amount: 2, total: 3000, status: "ordered" }] },
+  ORDER002: { ...mockOrders[1], lines: [{ id: 2, item_id: 102, title: "同人誌 新刊", price: 800, amount: 1, total: 800, status: "dispatched" }] },
+  ORDER003: { ...mockOrders[2], lines: [{ id: 3, item_id: 101, title: "アクリルスタンド", price: 1500, amount: 1, total: 1500, status: "cancelled" }] },
+};
+
 export interface MockCall {
   method: string;
   url: string;
@@ -170,12 +176,47 @@ export function createMockFetch(calls: MockCall[] = []): typeof fetch {
       const limit = Number(params.get("limit") ?? 20);
       return json(items.slice(offset, offset + limit));
     }
+    const subMatch = path.match(/^\/api\/items\/(\d+)\/(images|variations)$/);
+    if (subMatch && method === "GET") {
+      const item = mockItems.find((i) => i.id === Number(subMatch[1]));
+      if (!item) return json({ type: "/errors/not-found", title: "Not Found" }, 404);
+      return json(subMatch[2] === "images" ? item.images : item.variations);
+    }
+    const stockMatch = path.match(/^\/api\/items\/(\d+)\/stock$/);
+    if (stockMatch && method === "PUT") {
+      const body = (init?.body ? JSON.parse(String(init.body)) : {}) as Record<string, unknown>;
+      return json(body);
+    }
     const itemMatch = path.match(/^\/api\/items\/(\d+)$/);
+    if (itemMatch && method === "POST") {
+      const body = (init?.body ? JSON.parse(String(init.body)) : {}) as Record<string, unknown>;
+      return json({ item_id: Number(itemMatch[1]), ...body });
+    }
     if (itemMatch) {
       const item = mockItems.find((i) => i.id === Number(itemMatch[1]));
       return item ? json(item) : json({ type: "/errors/not-found", title: "Not Found" }, 404);
     }
+    if (path === "/api/item_categories" && method === "POST") {
+      const body = (init?.body ? JSON.parse(String(init.body)) : {}) as Record<string, unknown>;
+      return json({ id: 99, ...body });
+    }
     if (path === "/api/item_categories") return json(mockCategories);
+    const catMatch = path.match(/^\/api\/item_categories\/(\d+)$/);
+    if (catMatch) {
+      const cat = mockCategories.find((c) => c.id === Number(catMatch[1]));
+      return cat ? json(cat) : json({ type: "/errors/not-found", title: "Not Found" }, 404);
+    }
+    if (path === "/api/delivery_companies") return json([{ id: 1, name: "テスト配送" }]);
+    const memoMatch = path.match(/^\/api\/orders\/([^/]+)\/shop_memo$/);
+    if (memoMatch && method === "PUT") {
+      const body = (init?.body ? JSON.parse(String(init.body)) : {}) as Record<string, unknown>;
+      return json({ text: body.text ?? "" });
+    }
+    const orderMatch = path.match(/^\/api\/orders\/([^/]+)$/);
+    if (orderMatch && method === "GET") {
+      const detail = mockOrderDetails[decodeURIComponent(orderMatch[1])];
+      return detail ? json(detail) : json({ type: "/errors/not-found", title: "Not Found" }, 404);
+    }
     if (path === "/api/orders/search") {
       return json({
         orders: mockOrders,

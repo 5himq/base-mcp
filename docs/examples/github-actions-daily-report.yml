@@ -1,0 +1,17 @@
+name: BASE daily report
+on:
+  schedule:
+    - cron: "0 0 * * *" # 09:00 JST
+  workflow_dispatch:
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: node scripts/daily-report.mjs --days 1
+        env:
+          BASE_ACCESS_TOKEN: ${{ secrets.BASE_ACCESS_TOKEN }}
+          BASE_MCP_WEBHOOK_URL: ${{ secrets.BASE_MCP_WEBHOOK_URL }}

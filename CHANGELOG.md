@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 (2026-12-13)
+- 読み取りAPI追加：`get_order`（マスキング既定）・`list_item_images`・`list_item_variations`・`get_category`・`list_delivery_companies`（計30ツール＋Prompts8件）
+- 安全な書き込み追加：`update_stock`・`update_item`・`create_category`・`set_shop_memo`（全て要有効化＋confirm、dry-run既定）
+- 分析追加：`best_sellers`（売れ筋・死に筋）・`category_insights`・`campaign_report`・`seasonal_forecast`・`sales_report`（Markdown/CSV）・`competitor_price_check`
+- 定期レポート `scripts/daily-report.mjs`（cron/GitHub Actions例付き）、デモGIF、活用事例テンプレート、全37エンドポイント対応表 `docs/api-coverage.md`
+
 ## 0.3.0 (2026-12-12)
 - `notify_undispatched`（未発送アラート通知）・`notify_daily_sales`（売上レポート通知）を追加。通知系は dry_run 対応、個人情報を含めない
 - `multi_shop_summary`（多店舗横断集計）を追加

@@ -1,1 +1,45 @@
-{"$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json", "description": "Japanese MCP server for BASE shops: items, stock, orders, sales, insights, notifications, multi-shop.", "name": "io.github.5himq/base-mcp", "packages": [{"environmentVariables": [{"description": "BASE Personal Access Token (user.read / items.read / orders.read recommended)", "isRequired": true, "isSecret": true, "name": "BASE_ACCESS_TOKEN"}, {"description": "Set to 1 to enable create_item_draft (non-public drafts only)", "isRequired": false, "name": "BASE_MCP_ENABLE_WRITE"}, {"description": "Slack or Discord incoming webhook URL for low-stock notifications", "isRequired": false, "isSecret": true, "name": "BASE_MCP_WEBHOOK_URL"}, {"description": "Comma-separated shop aliases for multi_shop_summary; tokens in BASE_MCP_TOKEN_<ALIAS>", "isRequired": false, "name": "BASE_MCP_SHOPS"}], "identifier": "base-mcp-jp", "registryType": "npm", "transport": {"type": "stdio"}, "version": "0.3.0"}], "repository": {"source": "github", "url": "https://github.com/5himq/base-mcp"}, "title": "BASE MCP (Japanese)", "version": "0.3.0"}
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "description": "Japanese MCP server for BASE shops: items, stock, orders, sales, best sellers, categories, campaigns, reports, notifications, multi-shop.",
+  "name": "io.github.5himq/base-mcp",
+  "packages": [
+    {
+      "environmentVariables": [
+        {
+          "description": "BASE Personal Access Token (user.read / items.read / orders.read recommended)",
+          "isRequired": true,
+          "isSecret": true,
+          "name": "BASE_ACCESS_TOKEN"
+        },
+        {
+          "description": "Set to 1 to enable create_item_draft (non-public drafts only)",
+          "isRequired": false,
+          "name": "BASE_MCP_ENABLE_WRITE"
+        },
+        {
+          "description": "Slack or Discord incoming webhook URL for low-stock notifications",
+          "isRequired": false,
+          "isSecret": true,
+          "name": "BASE_MCP_WEBHOOK_URL"
+        },
+        {
+          "description": "Comma-separated shop aliases for multi_shop_summary; tokens in BASE_MCP_TOKEN_<ALIAS>",
+          "isRequired": false,
+          "name": "BASE_MCP_SHOPS"
+        }
+      ],
+      "identifier": "base-mcp-jp",
+      "registryType": "npm",
+      "transport": {
+        "type": "stdio"
+      },
+      "version": "0.4.0"
+    }
+  ],
+  "repository": {
+    "source": "github",
+    "url": "https://github.com/5himq/base-mcp"
+  },
+  "title": "BASE MCP (Japanese)",
+  "version": "0.4.0"
+}

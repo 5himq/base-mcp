@@ -33,13 +33,15 @@ describe("ツール一覧", () => {
   it("読み取り専用7ツールが日本語説明付きで登録されている", async () => {
     const { tools } = await mcp.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
-      ["create_item_draft", "customer_insights", "get_item", "get_shop", "list_categories", "list_items", "low_stock_items",
-        "multi_shop_summary", "notify_daily_sales", "notify_low_stock", "notify_undispatched",
-        "sales_summary", "search_orders", "shop_insights", "suggest_item_copy", "suggest_price"].sort(),
+      ["best_sellers", "campaign_report", "category_insights", "competitor_price_check", "create_category", "create_item_draft",
+        "customer_insights", "get_category", "get_item", "get_order", "get_shop", "list_categories", "list_delivery_companies",
+        "list_item_images", "list_item_variations", "list_items", "low_stock_items", "multi_shop_summary", "notify_daily_sales",
+        "notify_low_stock", "notify_undispatched", "sales_report", "sales_summary", "search_orders", "seasonal_forecast",
+        "set_shop_memo", "shop_insights", "suggest_item_copy", "suggest_price", "update_item", "update_stock"].sort(),
     );
     for (const t of tools) {
       expect(t.description).toMatch(/[ぁ-んァ-ヶ一-龠]/);
-      if (!["notify_low_stock", "notify_undispatched", "notify_daily_sales", "create_item_draft"].includes(t.name)) expect(t.annotations?.readOnlyHint).toBe(true);
+      if (!["notify_low_stock", "notify_undispatched", "notify_daily_sales", "create_item_draft", "update_stock", "update_item", "create_category", "set_shop_memo"].includes(t.name)) expect(t.annotations?.readOnlyHint).toBe(true);
     }
   });
 });
@@ -260,5 +262,67 @@ describe("multi_shop_summary", () => {
     delete process.env.BASE_MCP_SHOPS;
     expect(isError).toBe(true);
     expect(text).toContain("BASE_MCP_TOKEN_SUB");
+  });
+});
+
+describe("v0.4.0 読み取り系API追加", () => {
+  it("注文詳細はマスキングされる", async () => {
+    const { data, text } = await callTool("get_order", { unique_key: "ORDER001" });
+    expect(data.lines[0].title).toBe("アクリルスタンド");
+    expect(text).not.toContain("taro@example.com");
+  });
+  it("画像・種類・カテゴリ・配送業者を取得できる", async () => {
+    expect((await callTool("list_item_images", { item_id: 101 })).data).toEqual([]);
+    expect((await callTool("list_item_variations", { item_id: 101 })).data).toHaveLength(2);
+    expect((await callTool("get_category", { category_id: 11 })).data.name).toBe("グッズ");
+    expect((await callTool("list_delivery_companies")).data[0].name).toBe("テスト配送");
+  });
+});
+
+describe("v0.4.0 安全な書き込み", () => {
+  it("update_stockはconfirmなしでdry-run、無効時はエラー、有効時は実行", async () => {
+    expect((await callTool("update_stock", { item_id: 102, count: 40 })).data.dry_run).toBe(true);
+    delete process.env.BASE_MCP_ENABLE_WRITE;
+    expect((await callTool("update_stock", { item_id: 102, count: 40, confirm: true })).isError).toBe(true);
+    process.env.BASE_MCP_ENABLE_WRITE = "1";
+    const { data } = await callTool("update_stock", { item_id: 102, count: 40, confirm: true });
+    delete process.env.BASE_MCP_ENABLE_WRITE;
+    expect(data.result.count).toBe(40);
+  });
+  it("update_item / create_category / set_shop_memo はdry-run既定", async () => {
+    expect((await callTool("update_item", { item_id: 102, price: 900 })).data.warning).toContain("セール");
+    expect((await callTool("create_category", { name: "新カテゴリ" })).data.dry_run).toBe(true);
+    expect((await callTool("set_shop_memo", { unique_key: "ORDER001", text: "要確認" })).data.dry_run).toBe(true);
+    process.env.BASE_MCP_ENABLE_WRITE = "1";
+    expect((await callTool("set_shop_memo", { unique_key: "ORDER001", text: "要確認", confirm: true })).data.result.text).toBe("要確認");
+    delete process.env.BASE_MCP_ENABLE_WRITE;
+  });
+});
+
+describe("v0.4.0 分析・レポート", () => {
+  it("売れ筋と死に筋候補を集計する", async () => {
+    const { data } = await callTool("best_sellers", { max_order_details: 10 });
+    expect(data.ranking[0]).toMatchObject({ item_id: 101, quantity: 2, sales: 3000 });
+    expect(data.dead_stock_candidates.map((i: { item_id: number }) => i.item_id)).not.toContain(101);
+  });
+  it("カテゴリ別分析（明細あり）", async () => {
+    const { data } = await callTool("category_insights", { max_order_details: 10 });
+    const goods = data.categories.find((c: { category_name: string }) => c.category_name === "グッズ");
+    expect(goods.sales).toBe(3000);
+  });
+  it("キャンペーン・季節・レポート", async () => {
+    const campaign = (await callTool("campaign_report")).data;
+    expect(campaign.coupon.orders).toBe(1);
+    expect(campaign.by_referrer_domain["example.jp"].orders).toBe(1);
+    const season = (await callTool("seasonal_forecast")).data;
+    expect(season.by_month["2026-12"].sales).toBe(4300);
+    const report = (await callTool("sales_report", { format: "markdown" })).data;
+    expect(report.report).toContain("# 売上レポート");
+    const csv = (await callTool("sales_report", { format: "csv" })).data;
+    expect(csv.report).toContain("date,sales,orders");
+  });
+  it("競合価格ポジション", async () => {
+    const { data } = await callTool("competitor_price_check", { item_id: 101, competitor_prices: [1200, 1500, 1800] });
+    expect(data.position).toBe("中央値と同額");
   });
 });
