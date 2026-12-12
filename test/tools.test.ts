@@ -33,12 +33,13 @@ describe("ツール一覧", () => {
   it("読み取り専用7ツールが日本語説明付きで登録されている", async () => {
     const { tools } = await mcp.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
-      ["create_item_draft", "get_item", "get_shop", "list_categories", "list_items", "low_stock_items",
-        "notify_low_stock", "sales_summary", "search_orders", "shop_insights"].sort(),
+      ["create_item_draft", "customer_insights", "get_item", "get_shop", "list_categories", "list_items", "low_stock_items",
+        "multi_shop_summary", "notify_daily_sales", "notify_low_stock", "notify_undispatched",
+        "sales_summary", "search_orders", "shop_insights", "suggest_item_copy", "suggest_price"].sort(),
     );
     for (const t of tools) {
       expect(t.description).toMatch(/[ぁ-んァ-ヶ一-龠]/);
-      if (!["notify_low_stock", "create_item_draft"].includes(t.name)) expect(t.annotations?.readOnlyHint).toBe(true);
+      if (!["notify_low_stock", "notify_undispatched", "notify_daily_sales", "create_item_draft"].includes(t.name)) expect(t.annotations?.readOnlyHint).toBe(true);
     }
   });
 });
@@ -180,5 +181,84 @@ describe("compact（出力軽量化）", () => {
     expect(data[0].variations).toBeUndefined();
     expect(data[0].variations_count).toBe(2);
     expect(text).not.toContain("\n  ");
+  });
+});
+
+describe("notify_undispatched / notify_daily_sales（dry-run）", () => {
+  it("未発送通知本文に個人情報を含めない", async () => {
+    const { data, text } = await callTool("notify_undispatched", { dry_run: true });
+    expect(data.count).toBe(1);
+    expect(data.text).toContain("ORDER001");
+    expect(text).not.toContain("taro@example.com");
+    expect(text).not.toContain("山田");
+  });
+  it("売上通知本文を生成する", async () => {
+    const { data } = await callTool("notify_daily_sales", { dry_run: true });
+    expect(data.summary.total_sales).toBe(4300);
+    expect(data.text).toContain("4,300円");
+  });
+  it("Webhook未設定時は日本語エラー", async () => {
+    delete process.env.BASE_MCP_WEBHOOK_URL;
+    const { isError, text } = await callTool("notify_undispatched", {});
+    expect(isError).toBe(true);
+    expect(text).toContain("BASE_MCP_WEBHOOK_URL");
+  });
+});
+
+describe("suggest_item_copy / suggest_price", () => {
+  it("説明下書きは事実だけから組み立てる", async () => {
+    const { data } = await callTool("suggest_item_copy", {
+      name: "アクリルスタンド", features: ["高さ10cm", "両面印刷"], target: "推し活", tone: "creator", price: 1500,
+    });
+    expect(data.title_candidates.length).toBe(3);
+    expect(data.description_draft).toContain("高さ10cm");
+    expect(data.description_draft).toContain("※要記入");
+  });
+  it("item_id指定で不足を指摘する", async () => {
+    const { data } = await callTool("suggest_item_copy", { item_id: 102 });
+    expect(data.issues.join(" ")).toContain("説明文が空");
+    expect(data.issues.join(" ")).toContain("画像がありません");
+  });
+  it("価格候補と利益率を計算する", async () => {
+    const { data } = await callTool("suggest_price", {
+      cost: 500, shipping_cost: 200, fee_rate_percent: 10, target_margin_percent: 30,
+      competitor_prices: [1200, 1500, 1800], desired_price: 1500,
+    });
+    expect(data.break_even_price).toBe(778);
+    expect(data.candidates.length).toBeGreaterThan(0);
+    expect(data.competitor_stats.median).toBe(1500);
+    expect(data.desired_price_evaluation.margin_yen).toBe(650);
+  });
+  it("手数料+利益率100%以上はエラー", async () => {
+    const { isError } = await callTool("suggest_price", { cost: 500, fee_rate_percent: 60, target_margin_percent: 50 });
+    expect(isError).toBe(true);
+  });
+});
+
+describe("customer_insights（ハッシュ化）", () => {
+  it("生の個人情報を返さない", async () => {
+    const { data, text } = await callTool("customer_insights");
+    expect(data.unique_customers).toBe(2);
+    expect(data.repeat_customers).toBe(0);
+    expect(text).not.toContain("@example");
+    expect(text).not.toContain("山田");
+  });
+});
+
+describe("multi_shop_summary", () => {
+  it("未設定時は既定1店舗を集計する", async () => {
+    delete process.env.BASE_MCP_SHOPS;
+    const { data } = await callTool("multi_shop_summary");
+    expect(data.shop_count).toBe(1);
+    expect(data.totals.total_sales).toBe(4300);
+    expect(data.shops[0].shop_name).toBe("テストショップ");
+  });
+  it("トークン未設定の店舗はエラーになる", async () => {
+    process.env.BASE_MCP_SHOPS = "sub";
+    delete process.env.BASE_MCP_TOKEN_SUB;
+    const { isError, text } = await callTool("multi_shop_summary");
+    delete process.env.BASE_MCP_SHOPS;
+    expect(isError).toBe(true);
+    expect(text).toContain("BASE_MCP_TOKEN_SUB");
   });
 });
