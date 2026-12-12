@@ -147,3 +147,66 @@ export function findLowStock(items: ItemLike[], threshold: number): LowStockEntr
   }
   return out.sort((a, b) => a.stock - b.stock);
 }
+
+export interface ShopInsights {
+  item_count: number;
+  visible_count: number;
+  hidden_count: number;
+  sold_out_visible: Array<{ item_id: number; item_name: string }>;
+  low_stock_count: number;
+  /** 説明文が空の公開商品（検索・転換の改善候補）。 */
+  no_detail_visible: Array<{ item_id: number; item_name: string }>;
+  /** 画像がない公開商品。 */
+  no_image_visible: Array<{ item_id: number; item_name: string }>;
+  price_stats: { min: number | null; max: number | null; average: number | null };
+  sales: SalesSummary;
+  /** 日本語の改善提案（優先順）。 */
+  recommendations: string[];
+}
+
+interface ItemDetailLike extends ItemLike {
+  detail?: string | null;
+  images?: unknown[];
+}
+
+/** 商品＋注文から運営改善の提案をローカル計算する。 */
+export function analyzeShop(items: ItemDetailLike[], orders: OrderSummaryLike[], threshold = 5): ShopInsights {
+  const visible = items.filter((i) => i.visible !== false);
+  const hidden = items.filter((i) => i.visible === false);
+  const soldOut = visible.filter((i) => i.stock === 0).map((i) => ({ item_id: i.id, item_name: i.name }));
+  const noDetail = visible
+    .filter((i) => !i.detail || i.detail.trim() === "")
+    .map((i) => ({ item_id: i.id, item_name: i.name }));
+  const noImage = visible
+    .filter((i) => !i.images || i.images.length === 0)
+    .map((i) => ({ item_id: i.id, item_name: i.name }));
+  const prices = visible.map((i) => i.price).filter((p): p is number => typeof p === "number");
+  const low = findLowStock(items, threshold);
+  const sales = summarizeSales(orders);
+
+  const recommendations: string[] = [];
+  if (sales.undispatched_count > 0) recommendations.push(`未発送が${sales.undispatched_count}件あります。発送漏れ防止を最優先にしてください。`);
+  if (soldOut.length > 0) recommendations.push(`公開中の売り切れが${soldOut.length}件あります。再入荷するか非公開化を検討してください。`);
+  if (low.length > 0) recommendations.push(`在庫${threshold}以下の商品・種類が${low.length}件あります。補充優先順位を確認してください。`);
+  if (noDetail.length > 0) recommendations.push(`説明文が空の公開商品が${noDetail.length}件あります。説明追加は検索と購入率の改善候補です。`);
+  if (noImage.length > 0) recommendations.push(`画像がない公開商品が${noImage.length}件あります。画像追加を検討してください。`);
+  if (hidden.length > 0) recommendations.push(`非公開商品が${hidden.length}件あります。下書きの公開忘れがないか確認してください。`);
+  if (recommendations.length === 0) recommendations.push("大きな問題は見つかりませんでした。売上推移と在庫を定期確認してください。");
+
+  return {
+    item_count: items.length,
+    visible_count: visible.length,
+    hidden_count: hidden.length,
+    sold_out_visible: soldOut.slice(0, 50),
+    low_stock_count: low.length,
+    no_detail_visible: noDetail.slice(0, 50),
+    no_image_visible: noImage.slice(0, 50),
+    price_stats: {
+      min: prices.length ? Math.min(...prices) : null,
+      max: prices.length ? Math.max(...prices) : null,
+      average: prices.length ? Math.round(prices.reduce((a, b) => a + b, 0) / prices.length) : null,
+    },
+    sales,
+    recommendations,
+  };
+}
