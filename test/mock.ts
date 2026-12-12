@@ -157,6 +157,10 @@ export function createMockFetch(calls: MockCall[] = []): typeof fetch {
       new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
 
     if (path === "/api/user") return json(mockUser);
+    if (path === "/api/items" && method === "POST") {
+      const body = (init?.body ? JSON.parse(String(init.body)) : {}) as Record<string, unknown>;
+      return json({ id: 999, ...body, visible: false, variations: [], categories: [], images: [], options: [] }, 201);
+    }
     if (path === "/api/items") {
       const params = new URL(url).searchParams;
       let items = mockItems;
