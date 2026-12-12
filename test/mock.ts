@@ -176,7 +176,23 @@ export function createMockFetch(calls: MockCall[] = []): typeof fetch {
       const limit = Number(params.get("limit") ?? 20);
       return json(items.slice(offset, offset + limit));
     }
+    if (path === "/api/files" && method === "POST") {
+      return json({ file_id: "file-abc", file_expires_at: "2026-12-13T00:00:00Z", upload_url: "https://upload.example.invalid/", upload_fields: { key: "k" }, upload_expires_at: "2026-12-13T00:00:00Z", max_bytes: 10485760 });
+    }
+    const varEdit = path.match(/^\/api\/items\/(\d+)\/variations\/(\d+)$/);
+    if (varEdit && method === "POST") return json({ variation_id: Number(varEdit[2]) });
     const subMatch = path.match(/^\/api\/items\/(\d+)\/(images|variations)$/);
+    if (subMatch && method === "POST" && subMatch[2] === "variations") return json({ variation_id: 1003 }, 201);
+    if (subMatch && method === "POST" && subMatch[2] === "images") return json({ id: 501, url: "https://example.invalid/a.png", scaled_url: "https://example.invalid/a640.png", square_url: "https://example.invalid/a900.png" }, 201);
+    if (subMatch && method === "PUT") {
+      const body = (init?.body ? JSON.parse(String(init.body)) : {}) as Record<string, unknown>;
+      if (subMatch[2] === "images") return json({ images: ((body.image_ids as number[]) ?? []).map((id) => ({ id, url: "https://example.invalid/a.png", scaled_url: "https://example.invalid/a640.png", square_url: "https://example.invalid/a900.png" })) });
+      return new Response(null, { status: 204 });
+    }
+    const listOrder = path.match(/^\/api\/(items|item_categories)\/(\d+)\/list_order$/);
+    if (listOrder && method === "PUT") return new Response(null, { status: 204 });
+    const catItem = path.match(/^\/api\/item_categories\/(\d+)\/items\/(\d+)$/);
+    if (catItem && method === "PUT") return new Response(null, { status: 204 });
     if (subMatch && method === "GET") {
       const item = mockItems.find((i) => i.id === Number(subMatch[1]));
       if (!item) return json({ type: "/errors/not-found", title: "Not Found" }, 404);
@@ -202,6 +218,7 @@ export function createMockFetch(calls: MockCall[] = []): typeof fetch {
     }
     if (path === "/api/item_categories") return json(mockCategories);
     const catMatch = path.match(/^\/api\/item_categories\/(\d+)$/);
+    if (catMatch && method === "POST") return new Response(null, { status: 204 });
     if (catMatch) {
       const cat = mockCategories.find((c) => c.id === Number(catMatch[1]));
       return cat ? json(cat) : json({ type: "/errors/not-found", title: "Not Found" }, 404);

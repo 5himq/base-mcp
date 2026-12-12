@@ -19,7 +19,7 @@ import { createHash } from "node:crypto";
 import { compactValue } from "./compact.js";
 
 export const SERVER_NAME = "base-mcp-jp";
-export const SERVER_VERSION = "0.4.0";
+export const SERVER_VERSION = "0.5.0";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -887,6 +887,192 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
       });
     } catch (e) { return err(e); }
   });
+
+
+  const writeAnn = { readOnlyHint: false, destructiveHint: false, openWorldHint: true } as const;
+  const idPat = /^[a-zA-Z0-9_-]+$/;
+  // 種類・画像・カテゴリ編集・並び順・ファイル・一括（v0.5.0、全て要有効化＋confirm、省略時dry-run）
+  server.registerTool("add_variation", {
+    title: "種類追加（要有効化）",
+    description: "商品に種類を追加します。在庫は作成直後0で、update_stockで設定してください。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
+    inputSchema: { item_id: z.number().int().min(1), name: z.string().min(1).max(255),
+      identifier: z.string().max(50).regex(idPat).nullable().optional(),
+      barcode: z.string().max(50).regex(idPat).nullable().optional(), confirm: z.boolean().optional() },
+    annotations: writeAnn,
+  }, async (args) => { try {
+    const { item_id, confirm, ...payload } = args;
+    if (!confirm) return ok({ dry_run: true, item_id, payload, note: "作成直後の在庫は0です。" });
+    const gate = writeGate(confirm); if (gate) return gate;
+    return ok({ dry_run: false, result: await client.post(`/api/items/${item_id}/variations`, payload) });
+  } catch (e) { return err(e); } });
+
+  server.registerTool("update_variation", {
+    title: "種類編集（要有効化）",
+    description: "種類名・種類コード・JAN/GTINを変更します。指定項目だけ変更し、identifier/barcodeはnullでクリアできます。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
+    inputSchema: { item_id: z.number().int().min(1), variation_id: z.number().int().min(1),
+      name: z.string().min(1).max(255).optional(),
+      identifier: z.string().max(50).regex(idPat).nullable().optional(),
+      barcode: z.string().max(50).regex(idPat).nullable().optional(), confirm: z.boolean().optional() },
+    annotations: writeAnn,
+  }, async (args) => { try {
+    const { item_id, variation_id, confirm, ...payload } = args;
+    if (Object.keys(payload).length === 0) return err(new Error("変更する項目を1つ以上指定してください。"));
+    if (!confirm) return ok({ dry_run: true, item_id, variation_id, payload });
+    const gate = writeGate(confirm); if (gate) return gate;
+    return ok({ dry_run: false, result: await client.post(`/api/items/${item_id}/variations/${variation_id}`, payload) });
+  } catch (e) { return err(e); } });
+
+  server.registerTool("reorder_variations", {
+    title: "種類の並び替え（要有効化）",
+    description: "その商品の全種類IDを表示順に並べて指定します（全置換、部分指定・重複不可）。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
+    inputSchema: { item_id: z.number().int().min(1),
+      variation_ids: z.array(z.number().int().min(0)).min(1).max(1000), confirm: z.boolean().optional() },
+    annotations: writeAnn,
+  }, async (args) => { try {
+    if (new Set(args.variation_ids).size !== args.variation_ids.length) return err(new Error("variation_idsに重複があります。"));
+    if (!args.confirm) return ok({ dry_run: true, item_id: args.item_id, variation_ids: args.variation_ids });
+    const gate = writeGate(args.confirm); if (gate) return gate;
+    const result = await client.put(`/api/items/${args.item_id}/variations`, { variation_ids: args.variation_ids });
+    return ok({ dry_run: false, result: result ?? { reordered: true } });
+  } catch (e) { return err(e); } });
+
+  server.registerTool("create_upload_url", {
+    title: "画像アップロード先発行（要有効化）",
+    description: "商品画像用にアップロード先とfile_idを発行します。発行後、upload_urlへupload_fields全項目＋fileをmultipart/form-dataで送信し、add_item_imageへfile_idを渡してください。upload_url/upload_fieldsは期限付きの送信先情報のため共有しないでください。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: files.write。",
+    inputSchema: { content_type: z.enum(["image/gif", "image/jpeg", "image/png"]), confirm: z.boolean().optional() },
+    annotations: writeAnn,
+  }, async (args) => { try {
+    const payload = { purpose: "item_image", content_type: args.content_type };
+    if (!args.confirm) return ok({ dry_run: true, payload, note: "発行だけではアップロード完了しません。" });
+    const gate = writeGate(args.confirm); if (gate) return gate;
+    return ok({ dry_run: false, result: await client.post("/api/files", payload) });
+  } catch (e) { return err(e); } });
+
+  server.registerTool("add_item_image", {
+    title: "商品画像追加（要有効化）",
+    description: "アップロード済みfile_idで商品画像を末尾に追加します（最大20枚）。手順はcreate_upload_url→ファイル送信→本ツールです。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
+    inputSchema: { item_id: z.number().int().min(1), file_id: z.string().min(1).max(1024), confirm: z.boolean().optional() },
+    annotations: writeAnn,
+  }, async (args) => { try {
+    if (!args.confirm) return ok({ dry_run: true, item_id: args.item_id, file_id_length: args.file_id.length });
+    const gate = writeGate(args.confirm); if (gate) return gate;
+    return ok({ dry_run: false, result: await client.post(`/api/items/${args.item_id}/images`, { file_id: args.file_id }) });
+  } catch (e) { return err(e); } });
+
+  server.registerTool("reorder_item_images", {
+    title: "商品画像の並び替え（要有効化）",
+    description: "その商品の全画像IDを表示順に並べて指定します（1〜20件、全置換、部分指定・重複不可）。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
+    inputSchema: { item_id: z.number().int().min(1),
+      image_ids: z.array(z.number().int().min(0)).min(1).max(20), confirm: z.boolean().optional() },
+    annotations: writeAnn,
+  }, async (args) => { try {
+    if (new Set(args.image_ids).size !== args.image_ids.length) return err(new Error("image_idsに重複があります。"));
+    if (!args.confirm) return ok({ dry_run: true, item_id: args.item_id, image_ids: args.image_ids });
+    const gate = writeGate(args.confirm); if (gate) return gate;
+    return ok({ dry_run: false, result: await client.put(`/api/items/${args.item_id}/images`, { image_ids: args.image_ids }) });
+  } catch (e) { return err(e); } });
+
+  server.registerTool("update_category", {
+    title: "カテゴリ編集（要有効化）",
+    description: "カテゴリの表示名を変更します。上位カテゴリ・並び順は変更できません。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / item_categories.write。",
+    inputSchema: { category_id: z.number().int().min(1), name: z.string().min(1).max(30), confirm: z.boolean().optional() },
+    annotations: writeAnn,
+  }, async (args) => { try {
+    if (!args.confirm) return ok({ dry_run: true, category_id: args.category_id, payload: { name: args.name } });
+    const gate = writeGate(args.confirm); if (gate) return gate;
+    const result = await client.post(`/api/item_categories/${args.category_id}`, { name: args.name });
+    return ok({ dry_run: false, result: result ?? { updated: true } });
+  } catch (e) { return err(e); } });
+
+  server.registerTool("add_item_to_category", {
+    title: "カテゴリに商品を追加（要有効化）",
+    description: "カテゴリに商品を1件追加します。既に登録済みでも成功します。外す操作は未公開です。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
+    inputSchema: { category_id: z.number().int().min(1), item_id: z.number().int().min(1), confirm: z.boolean().optional() },
+    annotations: writeAnn,
+  }, async (args) => { try {
+    if (!args.confirm) return ok({ dry_run: true, category_id: args.category_id, item_id: args.item_id });
+    const gate = writeGate(args.confirm); if (gate) return gate;
+    const result = await client.put(`/api/item_categories/${args.category_id}/items/${args.item_id}`);
+    return ok({ dry_run: false, result: result ?? { added: true } });
+  } catch (e) { return err(e); } });
+
+  server.registerTool("reorder_item", {
+    title: "商品の並び順変更（要有効化）",
+    description: "商品を一覧の先頭/末尾、または基準商品の直前/直後へ移動します。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
+    inputSchema: { item_id: z.number().int().min(1), move_to: z.enum(["first", "last", "before", "after"]),
+      neighbor_item_id: z.number().int().min(0).max(2147483647).optional(), confirm: z.boolean().optional() },
+    annotations: writeAnn,
+  }, async (args) => { try {
+    const relative = args.move_to === "before" || args.move_to === "after";
+    if (relative && args.neighbor_item_id === undefined) return err(new Error("before/afterではneighbor_item_idが必須です。"));
+    if (relative && args.neighbor_item_id === args.item_id) return err(new Error("移動する商品自身は基準にできません。"));
+    const payload = relative ? { move_to: args.move_to, neighbor_item_id: args.neighbor_item_id } : { move_to: args.move_to };
+    if (!args.confirm) return ok({ dry_run: true, item_id: args.item_id, payload });
+    const gate = writeGate(args.confirm); if (gate) return gate;
+    const result = await client.put(`/api/items/${args.item_id}/list_order`, payload);
+    return ok({ dry_run: false, result: result ?? { reordered: true } });
+  } catch (e) { return err(e); } });
+
+  server.registerTool("reorder_category", {
+    title: "カテゴリの並び順変更（要有効化）",
+    description: "カテゴリを同じ階層の先頭/末尾、または基準カテゴリの直前/直後へ移動します。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / item_categories.write。",
+    inputSchema: { category_id: z.number().int().min(1), move_to: z.enum(["first", "last", "before", "after"]),
+      neighbor_category_id: z.number().int().min(0).max(2147483647).optional(), confirm: z.boolean().optional() },
+    annotations: writeAnn,
+  }, async (args) => { try {
+    const relative = args.move_to === "before" || args.move_to === "after";
+    if (relative && args.neighbor_category_id === undefined) return err(new Error("before/afterではneighbor_category_idが必須です。"));
+    if (relative && args.neighbor_category_id === args.category_id) return err(new Error("移動するカテゴリ自身は基準にできません。"));
+    const payload = relative ? { move_to: args.move_to, neighbor_category_id: args.neighbor_category_id } : { move_to: args.move_to };
+    if (!args.confirm) return ok({ dry_run: true, category_id: args.category_id, payload });
+    const gate = writeGate(args.confirm); if (gate) return gate;
+    const result = await client.put(`/api/item_categories/${args.category_id}/list_order`, payload);
+    return ok({ dry_run: false, result: result ?? { reordered: true } });
+  } catch (e) { return err(e); } });
+
+  server.registerTool("bulk_update_stock", {
+    title: "在庫一括設定（要有効化）",
+    description: "複数商品・種類の在庫をまとめて絶対値設定します（最大50件、1件ずつ順に実行し成否を個別に返します）。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
+    inputSchema: { entries: z.array(z.object({
+        item_id: z.number().int().min(1), count: z.number().int().min(0).max(100000),
+        variation_id: z.number().int().min(0).optional() })).min(1).max(50),
+      confirm: z.boolean().optional() },
+    annotations: writeAnn,
+  }, async (args) => { try {
+    if (!args.confirm) return ok({ dry_run: true, count: args.entries.length, entries: args.entries });
+    const gate = writeGate(args.confirm); if (gate) return gate;
+    const results = [];
+    for (const e of args.entries) {
+      try {
+        const payload = { count: e.count, ...(e.variation_id !== undefined ? { variation_id: e.variation_id } : {}) };
+        results.push({ ...e, ok: true, result: await client.put(`/api/items/${e.item_id}/stock`, payload) });
+      } catch (ex) { results.push({ ...e, ok: false, error: ex instanceof Error ? ex.message : String(ex) }); }
+    }
+    return ok({ dry_run: false, succeeded: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results });
+  } catch (e) { return err(e); } });
+
+  server.registerTool("bulk_create_item_drafts", {
+    title: "商品下書き一括作成（非公開固定・要有効化）",
+    description: "複数の商品下書きを非公開固定でまとめて作成します（最大20件、1件ずつ順に実行し成否を個別に返します）。公開はできません。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.create。",
+    inputSchema: { items: z.array(z.object({
+        name: z.string().min(1).max(255), price: z.number().int().min(0).max(100000000),
+        stock: z.number().int().min(0).max(1000000).optional(),
+        detail: z.string().max(100000).optional(), identifier: z.string().max(255).optional() })).min(1).max(20),
+      confirm: z.boolean().optional() },
+    annotations: writeAnn,
+  }, async (args) => { try {
+    const payloads = args.items.map((i) => ({ name: i.name, price: i.price, stock: i.stock ?? 0,
+      ...(i.detail !== undefined ? { detail: i.detail } : {}),
+      ...(i.identifier !== undefined ? { identifier: i.identifier } : {}), visible: false }));
+    if (!args.confirm) return ok({ dry_run: true, count: payloads.length, payloads, note: "全て非公開で作成されます。" });
+    const gate = writeGate(args.confirm); if (gate) return gate;
+    const results = [];
+    for (const payload of payloads) {
+      try { results.push({ name: payload.name, ok: true, item: compactValue(await client.post("/api/items", payload)) }); }
+      catch (ex) { results.push({ name: payload.name, ok: false, error: ex instanceof Error ? ex.message : String(ex) }); }
+    }
+    return ok({ dry_run: false, succeeded: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results });
+  } catch (e) { return err(e); } });
 
   server.registerPrompt("daily_sales_report", { description: "今日の売上・未発送をまとめる" }, async () => ({
     messages: [{ role: "user", content: { type: "text", text: "sales_summaryで直近7日の売上を集計し、未発送注文があれば一覧で教えてください。" } }],

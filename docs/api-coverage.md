@@ -22,9 +22,19 @@
 - `POST /api/item_categories` → `create_category`
 - `PUT /api/orders/{unique_key}/shop_memo` → `set_shop_memo`
 
-## 未実装（次候補・設計メモ参照）
-- 種類追加/編集/並び替え、画像追加/並び替え、商品並び順、カテゴリ編集/並び順/商品付け外し
-- ファイルアップロード先発行（`POST /api/files`）＋画像追加の一括下書き
+## 実装済み（安全な書き込み・v0.5.0追加）
+- `POST /api/items/{id}/variations` → `add_variation`
+- `POST /api/items/{id}/variations/{variation_id}` → `update_variation`
+- `PUT /api/items/{id}/variations` → `reorder_variations`
+- `POST /api/files` → `create_upload_url`（用途item_image固定）
+- `POST /api/items/{id}/images` → `add_item_image`
+- `PUT /api/items/{id}/images` → `reorder_item_images`
+- `POST /api/item_categories/{id}` → `update_category`
+- `PUT /api/item_categories/{id}/items/{item_id}` → `add_item_to_category`
+- `PUT /api/items/{id}/list_order` → `reorder_item`
+- `PUT /api/item_categories/{id}/list_order` → `reorder_category`
+
+実装済みは全37件中25件です。残り12件は下記の意図的未公開のみです。
 
 ## 意図的に未公開（危険・不可逆・個人情報）
 - 商品削除、公開切替、カテゴリ削除、種類削除、画像削除
@@ -34,4 +44,4 @@
 ## ローカル計算（APIにない空白）
 `sales_summary` / `shop_insights` / `best_sellers` / `category_insights` / `campaign_report` /
 `seasonal_forecast` / `sales_report` / `customer_insights` / `multi_shop_summary` /
-`suggest_item_copy` / `suggest_price` / `competitor_price_check` / 通知3種
+`suggest_item_copy` / `suggest_price` / `competitor_price_check` / 通知3種 / 一括2種（`bulk_update_stock`・`bulk_create_item_drafts`）

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 (2026-12-13)
+- 種類・画像・カテゴリ編集を追加：`add_variation`・`update_variation`・`reorder_variations`・`create_upload_url`・`add_item_image`・`reorder_item_images`・`update_category`・`add_item_to_category`・`reorder_item`・`reorder_category`（全て要有効化＋confirm、dry-run既定）
+- 一括操作を追加：`bulk_update_stock`（最大50件）・`bulk_create_item_drafts`（最大20件・非公開固定）。成否を個別に返す（計42ツール＋Prompts8件）
+- 公式全37エンドポイント中、実装済みは25件に拡大。削除・公開切替・発送・キャンセル・個人情報更新は意図的未公開のまま
+- 英語版README（README.en.md）とSEO記事2本（種類・画像管理／一括登録）を追加
+
 ## 0.4.0 (2026-12-13)
 - 読み取りAPI追加：`get_order`（マスキング既定）・`list_item_images`・`list_item_variations`・`get_category`・`list_delivery_companies`（計30ツール＋Prompts8件）
 - 安全な書き込み追加：`update_stock`・`update_item`・`create_category`・`set_shop_memo`（全て要有効化＋confirm、dry-run既定）

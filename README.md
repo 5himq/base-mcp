@@ -4,6 +4,8 @@
 
 > **非公式ツールです。** 本プロジェクトは BASE 株式会社とは関係がありません。BASE API v2（β）を利用しています。β版のためAPI仕様は予告なく変更される場合があります。
 
+English version: [README.en.md](README.en.md)
+
 ## 特徴
 
 - **日本語ファースト**：ツール説明・エラー案内・セットアップ手順をすべて日本語で完備しています。「いつ使うか」まで説明に書いてあるので、AIがツールを正しく選びやすくなります。
@@ -11,7 +13,7 @@
 - **読み取り専用デフォルト＋個人情報マスキング**：初期版は読み取り専用ツールのみ。注文者情報（氏名・住所・電話・メール）は既定でマスキングされ、明示指定したときだけ表示されます。
 - **分析ワークフロー**：BASE API にない売上集計（日別・決済手段別・未発送一覧）と在庫僅少抽出をローカル計算で補います。同人・クリエイターのイベント前在庫チェックや未発送見落とし防止に使えます。
 
-## できること（v0.4.0）
+## できること（v0.5.0・42ツール＋Prompts8件）
 
 ![デモ](docs/demo.gif)
 
@@ -46,8 +48,13 @@
 | `seasonal_forecast` | 月別・曜日別推移と単純見込み | `orders.read` |
 | `sales_report` | Markdown/CSV売上レポート生成 | `orders.read` |
 | `competitor_price_check` | 競合価格ポジション確認（入力比較） | 不要 |
+| `add_variation` / `update_variation` / `reorder_variations` | 種類の追加・編集・並び替え（要有効化） | `items.update` |
+| `create_upload_url` / `add_item_image` / `reorder_item_images` | 画像アップロード先発行・画像追加・並び替え（要有効化） | `files.write` / `items.update` |
+| `update_category` / `add_item_to_category` | カテゴリ編集・商品付け（要有効化） | `item_categories.write` / `items.update` |
+| `reorder_item` / `reorder_category` | 商品・カテゴリの並び順変更（要有効化） | `items.update` / `item_categories.write` |
+| `bulk_update_stock` / `bulk_create_item_drafts` | 在庫一括設定（最大50件）・下書き一括作成（最大20件、要有効化） | `items.update` / `items.create` |
 
-書き込みは商品下書き作成（非公開固定）・在庫設定・商品編集・カテゴリ作成・ショップメモのみで、全て環境変数 `BASE_MCP_ENABLE_WRITE=1` と `confirm: true` の二段階が必要です（省略時はプレビュー）。削除・公開切替・発送・キャンセルは意図的に未公開です。全37エンドポイントの対応状況は [docs/api-coverage.md](docs/api-coverage.md)、設計方針は [docs/design-notes.md](docs/design-notes.md) を参照してください。
+書き込みは商品下書き作成（非公開固定）・在庫設定・商品編集・種類・画像・カテゴリ・並び順・一括操作・ショップメモで、全て環境変数 `BASE_MCP_ENABLE_WRITE=1` と `confirm: true` の二段階が必要です（省略時はプレビュー）。削除・公開切替・発送・キャンセルは意図的に未公開です。全37エンドポイントの対応状況は [docs/api-coverage.md](docs/api-coverage.md)、設計方針は [docs/design-notes.md](docs/design-notes.md) を参照してください。
 
 一覧系ツールには `compact: true` の軽量出力（トークン節約）があります。
 

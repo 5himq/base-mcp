@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "description": "Japanese MCP server for BASE shops: items, stock, orders, sales, best sellers, categories, campaigns, reports, notifications, multi-shop.",
+  "description": "Japanese MCP server for BASE shops: items, variations, images, categories, stock, orders, sales, best sellers, campaigns, reports, notifications, multi-shop, bulk operations.",
   "name": "io.github.5himq/base-mcp",
   "packages": [
     {
@@ -12,7 +12,7 @@
           "name": "BASE_ACCESS_TOKEN"
         },
         {
-          "description": "Set to 1 to enable create_item_draft (non-public drafts only)",
+          "description": "Set to 1 to enable write tools (drafts, stock, variations, images, categories; each also needs confirm=true, dry-run by default)",
           "isRequired": false,
           "name": "BASE_MCP_ENABLE_WRITE"
         },
@@ -33,7 +33,7 @@
       "transport": {
         "type": "stdio"
       },
-      "version": "0.4.0"
+      "version": "0.5.0"
     }
   ],
   "repository": {
@@ -41,5 +41,5 @@
     "url": "https://github.com/5himq/base-mcp"
   },
   "title": "BASE MCP (Japanese)",
-  "version": "0.4.0"
+  "version": "0.5.0"
 }
