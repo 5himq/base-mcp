@@ -311,5 +311,31 @@ export function createServer(client: BaseClient): McpServer {
     },
   );
 
+  server.registerTool("notify_low_stock", {
+    title: "在庫アラートをSlack/Discordへ通知",
+    description: "在庫僅少・売り切れをSlackまたはDiscordのWebhookへ通知します。環境変数BASE_MCP_WEBHOOK_URLが必要です。",
+    inputSchema: { threshold: z.number().int().min(0).max(1000).optional() },
+    annotations: { readOnlyHint: false },
+  }, async (args) => {
+    try {
+      const url = process.env.BASE_MCP_WEBHOOK_URL;
+      if (!url) return err(new Error("BASE_MCP_WEBHOOK_URLが未設定です。Slack/DiscordのIncoming Webhook URLを設定してください。"));
+      const items = await client.get<ItemLike[]>("/api/items", { limit: 100, offset: 0 });
+      const low = findLowStock(items, args.threshold ?? 5);
+      const text = low.length ? `在庫アラート: ${low.length}件\n` + low.map((e:any)=>`- ${e.name} 在庫${e.stock}`).join("\n") : "在庫アラート: 対象なし";
+      const isDiscord = url.includes("discord.com");
+      const res = await fetch(url, { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(isDiscord ? {content:text} : {text}) });
+      if (!res.ok) return err(new Error(`Webhook送信失敗: HTTP ${res.status}`));
+      return ok({ notified: true, count: low.length });
+    } catch (e) { return err(e); }
+  });
+
+  server.registerPrompt("daily_sales_report", { description: "今日の売上・未発送をまとめる" }, async () => ({
+    messages: [{ role: "user", content: { type: "text", text: "sales_summaryで直近7日の売上を集計し、未発送注文があれば一覧で教えてください。" } }],
+  }));
+  server.registerPrompt("low_stock_alert", { description: "在庫僅少・売り切れを確認する" }, async () => ({
+    messages: [{ role: "user", content: { type: "text", text: "low_stock_itemsで在庫5以下の商品を確認し、補充優先順位を提案してください。" } }],
+  }));
+
   return server;
 }
