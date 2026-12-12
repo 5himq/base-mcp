@@ -210,3 +210,89 @@ export function analyzeShop(items: ItemDetailLike[], orders: OrderSummaryLike[],
     recommendations,
   };
 }
+
+export interface UndispatchedEntry {
+  unique_key: string;
+  status: string;
+  ordered_at: string;
+  /** 注文からの経過日数（JST日付差）。 */
+  age_days: number;
+  total: number;
+}
+
+/** 未発送注文を古い順に抽出する（個人情報は含めない）。 */
+export function findUndispatched(orders: OrderSummaryLike[], now: Date = new Date()): UndispatchedEntry[] {
+  const today = jstDate(now.toISOString());
+  return orders
+    .filter((o) => UNDISPATCHED_STATUSES.has(o.status) && !o.delivery?.dispatched_at)
+    .map((o) => ({
+      unique_key: o.unique_key,
+      status: o.status,
+      ordered_at: o.ordered_at,
+      age_days: Math.max(
+        0,
+        Math.round((Date.parse(today) - Date.parse(jstDate(o.ordered_at))) / 86_400_000),
+      ),
+      total: o.amounts?.total ?? 0,
+    }))
+    .sort((a, b) => b.age_days - a.age_days);
+}
+
+export interface CustomerInsights {
+  order_count: number;
+  /** メールアドレスが取れた注文数。 */
+  identified_orders: number;
+  unique_customers: number;
+  repeat_customers: number;
+  repeat_rate_percent: number;
+  /** ハッシュ化IDごとの購入回数上位（生の個人情報は含めない）。 */
+  top_repeat: Array<{ customer_hash: string; orders: number; total_sales: number; last_ordered_at: string }>;
+  note: string;
+}
+
+interface OrderCustomerLike extends OrderSummaryLike {
+  customer?: { mail_address?: string | null } | null;
+}
+
+/**
+ * リピーター分析。メールアドレスは呼び出し側でハッシュ化した値だけを渡すこと。
+ * ここではハッシュをキーに集計し、生の個人情報を一切返さない。
+ */
+export function analyzeCustomers(
+  orders: OrderCustomerLike[],
+  hashFn: (mail: string) => string,
+): CustomerInsights {
+  const byHash = new Map<string, { orders: number; total: number; last: string }>();
+  let identified = 0;
+  for (const o of orders) {
+    if (o.status === "cancelled") continue;
+    const mail = o.customer?.mail_address?.trim().toLowerCase();
+    if (!mail) continue;
+    identified++;
+    const h = hashFn(mail);
+    const cur = byHash.get(h) ?? { orders: 0, total: 0, last: o.ordered_at };
+    cur.orders++;
+    cur.total += o.amounts?.total ?? 0;
+    if (o.ordered_at > cur.last) cur.last = o.ordered_at;
+    byHash.set(h, cur);
+  }
+  const repeat = [...byHash.values()].filter((c) => c.orders >= 2);
+  return {
+    order_count: orders.filter((o) => o.status !== "cancelled").length,
+    identified_orders: identified,
+    unique_customers: byHash.size,
+    repeat_customers: repeat.length,
+    repeat_rate_percent: byHash.size ? Math.round((repeat.length / byHash.size) * 1000) / 10 : 0,
+    top_repeat: [...byHash.entries()]
+      .filter(([, c]) => c.orders >= 2)
+      .sort((a, b) => b[1].orders - a[1].orders)
+      .slice(0, 20)
+      .map(([customer_hash, c]) => ({
+        customer_hash,
+        orders: c.orders,
+        total_sales: c.total,
+        last_ordered_at: c.last,
+      })),
+    note: "顧客はハッシュ化IDでのみ表示します。氏名・住所・メールアドレスそのものは返しません。",
+  };
+}
