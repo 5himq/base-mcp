@@ -12,11 +12,14 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { BaseClient, BaseApiError } from "./client.js";
 import { maskPersonalInfo } from "./masking.js";
-import { summarizeSales, findLowStock, analyzeShop, type OrderSummaryLike, type ItemLike } from "./analysis.js";
+import { summarizeSales, findLowStock, analyzeShop, findUndispatched, analyzeCustomers, type OrderSummaryLike, type ItemLike } from "./analysis.js";
+import { sendWebhook } from "./webhook.js";
+import { suggestItemCopy, suggestPrice } from "./suggest.js";
+import { createHash } from "node:crypto";
 import { compactValue } from "./compact.js";
 
 export const SERVER_NAME = "base-mcp-jp";
-export const SERVER_VERSION = "0.2.0";
+export const SERVER_VERSION = "0.3.0";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -41,7 +44,44 @@ function maybeCompact(data: unknown, compact?: boolean): unknown {
 
 const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: true } as const;
 
-export function createServer(client: BaseClient): McpServer {
+export interface ServerOptions {
+  /** 多店舗用にトークンからクライアントを作る工場（テスト時に差し替える）。 */
+  clientFactory?: (token: string) => BaseClient;
+}
+
+export function createServer(client: BaseClient, options: ServerOptions = {}): McpServer {
+  const clientFactory = options.clientFactory ?? ((token: string) => new BaseClient({ token }));
+
+  async function fetchItems(c: BaseClient, maxItems: number): Promise<ItemLike[]> {
+    const items: ItemLike[] = [];
+    for (let offset = 0; offset < maxItems; offset += 100) {
+      const batch = await c.get<ItemLike[]>("/api/items", { limit: Math.min(100, maxItems - offset), offset });
+      items.push(...batch);
+      if (batch.length < 100) break;
+    }
+    return items;
+  }
+
+  async function fetchOrders(
+    c: BaseClient,
+    from?: string,
+    to?: string,
+    maxPages = 5,
+  ): Promise<{ orders: OrderSummaryLike[]; truncated: boolean }> {
+    const orders: OrderSummaryLike[] = [];
+    let truncated = false;
+    for (let page = 1; page <= maxPages; page++) {
+      const data = await c.post<{ orders: OrderSummaryLike[]; pagination?: { has_next?: boolean } }>(
+        "/api/orders/search",
+        { ordered_from_date: from, ordered_to_date: to, limit: 200, page, sort: "ordered_desc" },
+      );
+      orders.push(...(data.orders ?? []));
+      if (!data.pagination?.has_next) break;
+      if (page === maxPages) truncated = true;
+    }
+    return { orders, truncated };
+  }
+
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
 
   server.registerTool(
@@ -321,19 +361,19 @@ export function createServer(client: BaseClient): McpServer {
 
   server.registerTool("notify_low_stock", {
     title: "在庫アラートをSlack/Discordへ通知",
-    description: "在庫僅少・売り切れをSlackまたはDiscordのWebhookへ通知します。環境変数BASE_MCP_WEBHOOK_URLが必要です。",
-    inputSchema: { threshold: z.number().int().min(0).max(1000).optional() },
+    description: "在庫僅少・売り切れをSlackまたはDiscordのWebhookへ通知します。環境変数BASE_MCP_WEBHOOK_URLが必要です。dry_run=trueで送信せず本文だけ確認できます。",
+    inputSchema: {
+      threshold: z.number().int().min(0).max(1000).optional(),
+      dry_run: z.boolean().optional().describe("trueで送信せず通知本文だけ返します。"),
+    },
     annotations: { readOnlyHint: false },
   }, async (args) => {
     try {
-      const url = process.env.BASE_MCP_WEBHOOK_URL;
-      if (!url) return err(new Error("BASE_MCP_WEBHOOK_URLが未設定です。Slack/DiscordのIncoming Webhook URLを設定してください。"));
-      const items = await client.get<ItemLike[]>("/api/items", { limit: 100, offset: 0 });
+      const items = await fetchItems(client, 200);
       const low = findLowStock(items, args.threshold ?? 5);
       const text = low.length ? `在庫アラート: ${low.length}件\n` + low.map((e)=>`- ${e.item_name} 在庫${e.stock}`).join("\n") : "在庫アラート: 対象なし";
-      const isDiscord = url.includes("discord.com");
-      const res = await fetch(url, { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(isDiscord ? {content:text} : {text}) });
-      if (!res.ok) return err(new Error(`Webhook送信失敗: HTTP ${res.status}`));
+      if (args.dry_run) return ok({ dry_run: true, count: low.length, text });
+      await sendWebhook(text);
       return ok({ notified: true, count: low.length });
     } catch (e) { return err(e); }
   });
@@ -419,11 +459,225 @@ export function createServer(client: BaseClient): McpServer {
     },
   );
 
+
+  server.registerTool("notify_undispatched", {
+    title: "未発送アラートをSlack/Discordへ通知",
+    description:
+      "未発送注文を古い順に抽出し、SlackまたはDiscordのWebhookへ通知します。注文者情報は含めません（注文キー・経過日数・金額のみ）。" +
+      "環境変数BASE_MCP_WEBHOOK_URLが必要です。dry_run=trueで送信せず本文だけ確認できます。必要なスコープ: orders.read。",
+    inputSchema: {
+      min_age_days: z.number().int().min(0).max(365).optional().describe("この日数以上滞留した未発送だけ通知（既定0=全件）。"),
+      ordered_from_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("検索開始日（YYYY-MM-DD、JST）。"),
+      ordered_to_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("検索終了日（YYYY-MM-DD、JST）。"),
+      dry_run: z.boolean().optional().describe("trueで送信せず通知本文だけ返します。"),
+    },
+    annotations: { readOnlyHint: false },
+  }, async (args) => {
+    try {
+      const { orders } = await fetchOrders(client, args.ordered_from_date, args.ordered_to_date);
+      const list = findUndispatched(orders).filter((e) => e.age_days >= (args.min_age_days ?? 0));
+      const text = list.length
+        ? `未発送アラート: ${list.length}件\n` + list.slice(0, 20).map((e) => `- ${e.unique_key} ${e.age_days}日経過 ${e.total.toLocaleString("ja-JP")}円`).join("\n")
+        : "未発送アラート: 対象なし";
+      if (args.dry_run) return ok({ dry_run: true, count: list.length, undispatched: list, text });
+      await sendWebhook(text);
+      return ok({ notified: true, count: list.length });
+    } catch (e) { return err(e); }
+  });
+
+  server.registerTool("notify_daily_sales", {
+    title: "売上レポートをSlack/Discordへ通知",
+    description:
+      "指定期間（既定は直近7日相当の検索範囲）の売上集計をSlackまたはDiscordのWebhookへ通知します。注文者情報は含めません。" +
+      "環境変数BASE_MCP_WEBHOOK_URLが必要です。dry_run=trueで送信せず本文だけ確認できます。必要なスコープ: orders.read。",
+    inputSchema: {
+      ordered_from_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("集計開始日（YYYY-MM-DD、JST）。"),
+      ordered_to_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("集計終了日（YYYY-MM-DD、JST）。"),
+      dry_run: z.boolean().optional().describe("trueで送信せず通知本文だけ返します。"),
+    },
+    annotations: { readOnlyHint: false },
+  }, async (args) => {
+    try {
+      const { orders, truncated } = await fetchOrders(client, args.ordered_from_date, args.ordered_to_date);
+      const s = summarizeSales(orders);
+      const text =
+        `売上レポート: ${s.total_sales.toLocaleString("ja-JP")}円 / ${s.order_count}件（平均${s.average_order_value.toLocaleString("ja-JP")}円）` +
+        `\n未発送: ${s.undispatched_count}件` + (truncated ? "\n※取得上限のため途中集計です" : "");
+      if (args.dry_run) return ok({ dry_run: true, summary: s, truncated, text });
+      await sendWebhook(text);
+      return ok({ notified: true, summary: s, truncated });
+    } catch (e) { return err(e); }
+  });
+
+  server.registerTool(
+    "multi_shop_summary",
+    {
+      title: "多店舗サマリー",
+      description:
+        "複数ショップの売上・未発送・在庫僅少をまとめて集計します。" +
+        "環境変数 BASE_MCP_SHOPS に店舗エイリアスをカンマ区切りで並べ、各トークンを BASE_MCP_TOKEN_<エイリアス大文字> に設定してください。" +
+        "未設定時は既定トークンの1店舗だけを集計します。トークンの値は返しません。必要なスコープ: user.read / items.read / orders.read。",
+      inputSchema: {
+        threshold: z.number().int().min(0).max(10000).optional().describe("在庫僅少のしきい値（既定5）。"),
+        ordered_from_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("集計開始日（YYYY-MM-DD、JST）。"),
+        ordered_to_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("集計終了日（YYYY-MM-DD、JST）。"),
+      },
+      annotations: readOnly,
+    },
+    async (args) => {
+      try {
+        const aliases = (process.env.BASE_MCP_SHOPS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+        const shops: Array<{ alias: string; client: BaseClient }> = [];
+        if (aliases.length === 0) {
+          shops.push({ alias: "default", client });
+        } else {
+          for (const alias of aliases) {
+            const envKey = `BASE_MCP_TOKEN_${alias.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
+            const token = process.env[envKey];
+            if (!token) return err(new Error(`店舗「${alias}」のトークンが未設定です。環境変数 ${envKey} を設定してください。`));
+            shops.push({ alias, client: clientFactory(token) });
+          }
+        }
+        const results = [];
+        let totalSales = 0;
+        let totalOrders = 0;
+        let totalUndispatched = 0;
+        for (const shop of shops) {
+          try {
+            const user = await shop.client.get<{ shop?: { name?: string; url?: string } }>("/api/user");
+            const { orders } = await fetchOrders(shop.client, args.ordered_from_date, args.ordered_to_date);
+            const items = await fetchItems(shop.client, 200);
+            const s = summarizeSales(orders);
+            totalSales += s.total_sales;
+            totalOrders += s.order_count;
+            totalUndispatched += s.undispatched_count;
+            results.push({
+              alias: shop.alias,
+              shop_name: user.shop?.name ?? null,
+              shop_url: user.shop?.url ?? null,
+              sales: s,
+              low_stock_count: findLowStock(items, args.threshold ?? 5).length,
+            });
+          } catch (e) {
+            results.push({ alias: shop.alias, error: e instanceof Error ? e.message : String(e) });
+          }
+        }
+        return ok({
+          shop_count: shops.length,
+          totals: { total_sales: totalSales, order_count: totalOrders, undispatched_count: totalUndispatched },
+          shops: results,
+        });
+      } catch (e) { return err(e); }
+    },
+  );
+
+  server.registerTool(
+    "suggest_item_copy",
+    {
+      title: "商品説明・タイトル補助",
+      description:
+        "商品名と特徴から、SEOタイトル候補・説明文下書き・チェックリストをローカル生成します。外部AIは呼ばず、入力された事実だけを使います。" +
+        "item_idを指定すると既存商品の説明文・画像の不足も指摘します。必要なスコープ: items.read（item_id指定時）。",
+      inputSchema: {
+        name: z.string().min(1).max(255).optional().describe("商品名。item_id指定時は省略可。"),
+        item_id: z.number().int().min(0).optional().describe("既存商品ID。指定時は商品情報を読み取って不足を指摘します。"),
+        features: z.array(z.string().max(255)).max(20).optional().describe("特徴の箇条書き（事実のみ）。"),
+        target: z.string().max(100).optional().describe("対象・用途（例: 同人イベント参加者向け）。"),
+        tone: z.enum(["polite", "casual", "creator"]).optional().describe("文体。polite=丁寧、casual=くだけた、creator=頒布向け。"),
+        price: z.number().int().min(0).optional().describe("価格（円）。"),
+      },
+      annotations: readOnly,
+    },
+    async (args) => {
+      try {
+        let name = args.name;
+        let currentDetail: string | null | undefined;
+        let imageCount: number | undefined;
+        let price = args.price;
+        if (args.item_id !== undefined) {
+          const item = await client.get<{ name: string; detail?: string | null; images?: unknown[]; price?: number }>(`/api/items/${args.item_id}`);
+          name = name ?? item.name;
+          currentDetail = item.detail;
+          imageCount = item.images?.length ?? 0;
+          price = price ?? item.price;
+        }
+        if (!name) return err(new Error("name か item_id のどちらかが必要です。"));
+        return ok(suggestItemCopy({ name, features: args.features, target: args.target, tone: args.tone, price, currentDetail, imageCount }));
+      } catch (e) { return err(e); }
+    },
+  );
+
+  server.registerTool(
+    "suggest_price",
+    {
+      title: "価格提案",
+      description:
+        "原価・送料・手数料率・目標利益率から損益分岐と価格候補をローカル計算します。競合価格を渡すと中央値などの参考統計も返します。" +
+        "手数料率は公式情報で確認した値を fee_rate_percent に入れてください。",
+      inputSchema: {
+        cost: z.number().int().min(0).describe("原価（円、1個あたり）。"),
+        shipping_cost: z.number().int().min(0).optional().describe("送料負担（円、既定0）。"),
+        fee_rate_percent: z.number().min(0).max(99).optional().describe("手数料率（%、既定0）。現行手数料を確認して入れてください。"),
+        target_margin_percent: z.number().min(0).max(99).optional().describe("目標利益率（%、既定30）。"),
+        competitor_prices: z.array(z.number().int().min(1)).max(100).optional().describe("競合価格の一覧（円、任意）。"),
+        desired_price: z.number().int().min(1).optional().describe("検討中の価格（円）。利益率を評価します。"),
+      },
+      annotations: readOnly,
+    },
+    async (args) => {
+      try {
+        return ok(suggestPrice({
+          cost: args.cost,
+          shippingCost: args.shipping_cost,
+          feeRatePercent: args.fee_rate_percent,
+          targetMarginPercent: args.target_margin_percent,
+          competitorPrices: args.competitor_prices,
+          desiredPrice: args.desired_price,
+        }));
+      } catch (e) { return err(e); }
+    },
+  );
+
+  server.registerTool(
+    "customer_insights",
+    {
+      title: "リピーター分析（ハッシュ化）",
+      description:
+        "注文からリピーター率と購入回数上位を集計します。顧客はハッシュ化IDでのみ表示し、氏名・住所・メールアドレスそのものは返しません。" +
+        "必要なスコープ: orders.read。",
+      inputSchema: {
+        ordered_from_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("集計開始日（YYYY-MM-DD、JST）。"),
+        ordered_to_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("集計終了日（YYYY-MM-DD、JST）。"),
+        max_pages: z.number().int().min(1).max(20).optional().describe("取得する最大ページ数（既定5）。"),
+      },
+      annotations: readOnly,
+    },
+    async (args) => {
+      try {
+        const { orders, truncated } = await fetchOrders(client, args.ordered_from_date, args.ordered_to_date, args.max_pages ?? 5);
+        const insights = analyzeCustomers(
+          orders as Array<OrderSummaryLike & { customer?: { mail_address?: string | null } }>,
+          (mail) => createHash("sha256").update(mail).digest("hex").slice(0, 12),
+        );
+        return ok({ ...insights, truncated });
+      } catch (e) { return err(e); }
+    },
+  );
+
   server.registerPrompt("daily_sales_report", { description: "今日の売上・未発送をまとめる" }, async () => ({
     messages: [{ role: "user", content: { type: "text", text: "sales_summaryで直近7日の売上を集計し、未発送注文があれば一覧で教えてください。" } }],
   }));
   server.registerPrompt("shop_improvement", { description: "ショップ改善提案を受ける" }, async () => ({
     messages: [{ role: "user", content: { type: "text", text: "shop_insightsで改善点を洗い出し、優先順位つきで提案してください。" } }],
+  }));
+  server.registerPrompt("undispatched_check", { description: "未発送を古い順に確認する" }, async () => ({
+    messages: [{ role: "user", content: { type: "text", text: "notify_undispatchedをdry_run=trueで実行し、滞留している未発送を古い順に教えてください。" } }],
+  }));
+  server.registerPrompt("pricing_help", { description: "価格設定の相談" }, async () => ({
+    messages: [{ role: "user", content: { type: "text", text: "suggest_priceで原価と目標利益率から価格候補を出し、競合価格との位置づけも説明してください。" } }],
+  }));
+  server.registerPrompt("copy_help", { description: "商品説明の改善相談" }, async () => ({
+    messages: [{ role: "user", content: { type: "text", text: "suggest_item_copyでタイトル候補と説明文下書きを作り、不足情報を指摘してください。" } }],
   }));
   server.registerPrompt("low_stock_alert", { description: "在庫僅少・売り切れを確認する" }, async () => ({
     messages: [{ role: "user", content: { type: "text", text: "low_stock_itemsで在庫5以下の商品を確認し、補充優先順位を提案してください。" } }],
