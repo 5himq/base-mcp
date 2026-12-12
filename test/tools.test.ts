@@ -94,8 +94,10 @@ describe("search_orders（マスキング）", () => {
     expect(text).not.toContain("ギフト包装希望");
   });
 
-  it("include_personal_info=true のときだけそのまま返す", async () => {
+  it("環境変数許可時のみそのまま返す", async () => {
+    process.env.BASE_MCP_UNMASK = "1";
     const { data } = await callTool("search_orders", { include_personal_info: true });
+    delete process.env.BASE_MCP_UNMASK;
     expect(data.orders[0].customer.mail_address).toBe("taro@example.com");
   });
 });
