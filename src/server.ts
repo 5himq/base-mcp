@@ -180,7 +180,8 @@ export function createServer(client: BaseClient): McpServer {
       try {
         const { include_personal_info, ...body } = args;
         const data = await client.post("/api/orders/search", body);
-        return ok(include_personal_info ? data : maskPersonalInfo(data));
+        const unmaskAllowed = process.env.BASE_MCP_UNMASK === "1";
+        return ok(include_personal_info && unmaskAllowed ? data : maskPersonalInfo(data));
       } catch (e) {
         return err(e);
       }
