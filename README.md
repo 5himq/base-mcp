@@ -1,6 +1,6 @@
-# base-mcp-jp — BASE（ベイス）向け日本語MCPサーバー
+# base-mcp-jp — BASE向け日本語MCPサーバー
 
-ネットショップ作成サービス「BASE（ベイス）」のショップ運営を、Claude Desktop / Cursor などのAIから日本語で支援する MCP（Model Context Protocol）サーバーです。
+ネットショップ作成サービス「BASE」のショップ運営を、Claude Desktop / Cursor などのAIから日本語で支援する MCP（Model Context Protocol）サーバーです。
 
 > **非公式ツールです。** 本プロジェクトは BASE 株式会社とは関係がありません。BASE API v2（β）を利用しています。β版のためAPI仕様は予告なく変更される場合があります。
 
@@ -104,7 +104,7 @@ MIT
 ## よくある質問
 
 ### BASE MCPとは何ですか？
-BASE（ベイス）のネットショップ運営を、Claude DesktopやCursorなどのAIから日本語で操作できるMCPサーバーです。商品一覧・在庫確認・注文検索・売上集計・未発送チェックをAIに頼めます。
+BASEのネットショップ運営を、Claude DesktopやCursorなどのAIから日本語で操作できるMCPサーバーです。商品一覧・在庫確認・注文検索・売上集計・未発送チェックをAIに頼めます。
 
 ### BASE APIをAIから使うには？
 BASE DevelopersでPersonal Access Tokenを発行し、本サーバーの環境変数に設定するだけです。OAuthアプリ申請は不要です。
@@ -113,7 +113,7 @@ BASE DevelopersでPersonal Access Tokenを発行し、本サーバーの環境�
 はい。在庫僅少抽出と未発送一覧は、イベント前の在庫チェックや発送漏れ防止を想定して作っています。
 
 ## キーワード
-BASE MCP / ベイス MCP / BASE API / ネットショップ AI / EC AI連携 / Claude BASE / Cursor BASE / 同人ショップ 在庫管理 / 未発送チェック
+BASE MCP / BASE API / ネットショップ AI / EC AI連携 / Claude BASE / Cursor BASE / 同人ショップ 在庫管理 / 未発送チェック
 
 ## English Overview
 base-mcp-jp is a Japanese-first MCP (Model Context Protocol) server for BASE (thebase.com), a Japanese e-commerce platform. It lets Claude Desktop, Cursor, and other AI clients check items, stock, orders, and sales summaries in Japanese. Local stdio execution, read-only by default, personal information masked by default. Unofficial open-source project, not affiliated with BASE, Inc.
