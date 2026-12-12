@@ -7,7 +7,7 @@
 - GitHubリポジトリは `5himq/base-mcp`、Pagesは https://5himq.github.io/base-mcp/
 - npmパッケージ名は `base-mcp-jp` を維持する。`base-mcp` は別プロジェクト（Baseチェーン向け）が使用中のため使えない。
 - 表記は「BASE」のみ。カタカナ表記は使わない。
-- バージョンは package.json / server.json / src/server.ts で一致させる（現在 0.2.0）。
+- バージョンは package.json / server.json / src/server.ts で一致させる（現在 0.3.0）。
 
 ## 1. npm公開（しま確認後）
 
@@ -37,6 +37,7 @@
 
 - Zenn記事下書き：docs/zenn-article-draft.md（公開はしま確認後、Zennアカウント要否も確認事項）。
 - note記事はZenn公開後に転載可否を判断する。
+- 記事量産下書きと比較ページ：docs/articles/（未発送・在庫アラート・売上・イベント前チェック・説明/価格・比較）。公開はしま確認後。
 
 ## 5. 公開前チェック
 
