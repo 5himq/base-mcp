@@ -11,7 +11,7 @@
 - **読み取り専用デフォルト＋個人情報マスキング**：初期版は読み取り専用ツールのみ。注文者情報（氏名・住所・電話・メール）は既定でマスキングされ、明示指定したときだけ表示されます。
 - **分析ワークフロー**：BASE API にない売上集計（日別・決済手段別・未発送一覧）と在庫僅少抽出をローカル計算で補います。同人・クリエイターのイベント前在庫チェックや未発送見落とし防止に使えます。
 
-## できること（v0.2.0）
+## できること（v0.3.0）
 
 | ツール | 内容 | 必要なスコープ |
 |---|---|---|
@@ -25,6 +25,12 @@
 | `shop_insights` | 分析・改善提案（未発送・売り切れ・説明文なし等） | `items.read` / `orders.read` |
 | `create_item_draft` | 商品下書き作成（非公開固定・要有効化） | `items.create` |
 | `notify_low_stock` | Slack / Discordへ在庫アラート通知 | `items.read` |
+| `notify_undispatched` | 未発送アラート通知（古い順・個人情報なし） | `orders.read` |
+| `notify_daily_sales` | 売上レポート通知 | `orders.read` |
+| `multi_shop_summary` | 多店舗横断サマリー | `user.read` / `items.read` / `orders.read` |
+| `suggest_item_copy` | 商品説明・SEOタイトル補助 | `items.read`（任意） |
+| `suggest_price` | 価格提案（損益分岐・利益率） | 不要 |
+| `customer_insights` | リピーター分析（ハッシュ化IDのみ） | `orders.read` |
 
 書き込みは商品下書き作成（非公開固定）のみで、環境変数 `BASE_MCP_ENABLE_WRITE=1` と `confirm: true` の二段階が必要です。更新・削除・公開切替・発送・キャンセルは未実装です。設計方針は [docs/design-notes.md](docs/design-notes.md) を参照してください。
 
@@ -86,6 +92,9 @@ AIに日本語で話しかけてください。
 - 「今月の売上と未発送の注文を教えて」
 - 「在庫が5個以下の商品を一覧にして」
 - 「公開中の商品を全部見せて」
+- 「未発送を古い順に教えて」
+- 「原価500円、目標利益率30%で価格候補を出して」
+- 「この商品の説明文の下書きを作って」
 
 ## 安全設計
 
@@ -126,4 +135,7 @@ BASE MCP / BASE API / ネットショップ AI / EC AI連携 / Claude BASE / Cur
 base-mcp-jp is a Japanese-first MCP (Model Context Protocol) server for BASE (thebase.com), a Japanese e-commerce platform. It lets Claude Desktop, Cursor, and other AI clients check items, stock, orders, and sales summaries in Japanese. Local stdio execution, read-only by default, personal information masked by default. Unofficial open-source project, not affiliated with BASE, Inc.
 
 ## Slack / Discord 通知連携
-環境変数 `BASE_MCP_WEBHOOK_URL` にSlackまたはDiscordのIncoming Webhook URLを設定すると、`notify_low_stock` ツールで在庫僅少・売り切れを通知できます。未発送チェックと組み合わせて日次運用に使えます。
+環境変数 `BASE_MCP_WEBHOOK_URL` にSlackまたはDiscordのIncoming Webhook URLを設定すると、`notify_low_stock`（在庫）・`notify_undispatched`（未発送）・`notify_daily_sales`（売上）を通知できます。各ツールは `dry_run: true` で送信せず本文だけ確認できます。通知本文に注文者情報は含まれません。
+
+## 多店舗
+環境変数 `BASE_MCP_SHOPS` に店舗エイリアスをカンマ区切りで並べ、各トークンを `BASE_MCP_TOKEN_<エイリアス大文字>` に設定すると、`multi_shop_summary` で複数ショップの売上・未発送・在庫僅少を横断集計できます。
