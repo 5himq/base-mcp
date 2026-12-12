@@ -1,5 +1,5 @@
 /**
- * BASE（ベイス）向け日本語MCPサーバー（読み取り専用）。
+ * BASE向け日本語MCPサーバー（読み取り専用）。
  *
  * 設計原則:
  * - ローカル実行（stdio）。Personal Access Token は利用者のPC内だけに置き、
@@ -12,10 +12,11 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { BaseClient, BaseApiError } from "./client.js";
 import { maskPersonalInfo } from "./masking.js";
-import { summarizeSales, findLowStock, type OrderSummaryLike, type ItemLike } from "./analysis.js";
+import { summarizeSales, findLowStock, analyzeShop, type OrderSummaryLike, type ItemLike } from "./analysis.js";
+import { compactValue } from "./compact.js";
 
 export const SERVER_NAME = "base-mcp-jp";
-export const SERVER_VERSION = "0.1.0";
+export const SERVER_VERSION = "0.2.0";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -23,7 +24,7 @@ type ToolResult = {
 };
 
 function ok(data: unknown): ToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+  return { content: [{ type: "text", text: JSON.stringify(data) }] };
 }
 
 function err(e: unknown): ToolResult {
@@ -32,6 +33,10 @@ function err(e: unknown): ToolResult {
       ? e.message
       : `予期しないエラーが発生しました: ${(e as Error).message ?? String(e)}`;
   return { content: [{ type: "text", text: message }], isError: true };
+}
+
+function maybeCompact(data: unknown, compact?: boolean): unknown {
+  return compact ? compactValue(data) : data;
 }
 
 const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: true } as const;
@@ -80,12 +85,13 @@ export function createServer(client: BaseClient): McpServer {
         sort: z.enum(["asc", "desc"]).optional().describe("並び順。asc=昇順（既定）、desc=降順。"),
         limit: z.number().int().min(1).max(100).optional().describe("取得件数（1〜100、既定20）。"),
         offset: z.number().int().min(0).max(1_000_000).optional().describe("取得開始位置（既定0）。"),
+        compact: z.boolean().optional().describe("trueで説明文・画像等を落とした軽量出力（トークン節約）。"),
       },
       annotations: readOnly,
     },
     async (args) => {
       try {
-        return ok(
+        return ok(maybeCompact(
           await client.get("/api/items", {
             visible: args.visible === undefined ? undefined : String(args.visible),
             category_id: args.category_id,
@@ -93,8 +99,7 @@ export function createServer(client: BaseClient): McpServer {
             sort: args.sort,
             limit: args.limit,
             offset: args.offset,
-          }),
-        );
+          }), args.compact));
       } catch (e) {
         return err(e);
       }
@@ -110,12 +115,13 @@ export function createServer(client: BaseClient): McpServer {
         "特定商品の在庫確認や説明文の見直しに使ってください。必要なスコープ: items.read。",
       inputSchema: {
         item_id: z.number().int().min(0).describe("商品ID。list_items で確認できます。"),
+        compact: z.boolean().optional().describe("trueで軽量出力（トークン節約）。"),
       },
       annotations: readOnly,
     },
     async (args) => {
       try {
-        return ok(await client.get(`/api/items/${args.item_id}`));
+        return ok(maybeCompact(await client.get(`/api/items/${args.item_id}`), args.compact));
       } catch (e) {
         return err(e);
       }
@@ -173,15 +179,17 @@ export function createServer(client: BaseClient): McpServer {
           .boolean()
           .optional()
           .describe("true のときだけ注文者情報をマスキングせずに返します。既定は false（マスキングあり）。発送作業など本当に必要なときだけ指定してください。"),
+        compact: z.boolean().optional().describe("trueで注文者情報等を落とした軽量出力（トークン節約）。"),
       },
       annotations: readOnly,
     },
     async (args) => {
       try {
-        const { include_personal_info, ...body } = args;
+        const { include_personal_info, compact, ...body } = args;
         const data = await client.post("/api/orders/search", body);
         const unmaskAllowed = process.env.BASE_MCP_UNMASK === "1";
-        return ok(include_personal_info && unmaskAllowed ? data : maskPersonalInfo(data));
+        const masked = include_personal_info && unmaskAllowed ? data : maskPersonalInfo(data);
+        return ok(maybeCompact(masked, compact));
       } catch (e) {
         return err(e);
       }
@@ -322,7 +330,7 @@ export function createServer(client: BaseClient): McpServer {
       if (!url) return err(new Error("BASE_MCP_WEBHOOK_URLが未設定です。Slack/DiscordのIncoming Webhook URLを設定してください。"));
       const items = await client.get<ItemLike[]>("/api/items", { limit: 100, offset: 0 });
       const low = findLowStock(items, args.threshold ?? 5);
-      const text = low.length ? `在庫アラート: ${low.length}件\n` + low.map((e:any)=>`- ${e.name} 在庫${e.stock}`).join("\n") : "在庫アラート: 対象なし";
+      const text = low.length ? `在庫アラート: ${low.length}件\n` + low.map((e)=>`- ${e.item_name} 在庫${e.stock}`).join("\n") : "在庫アラート: 対象なし";
       const isDiscord = url.includes("discord.com");
       const res = await fetch(url, { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(isDiscord ? {content:text} : {text}) });
       if (!res.ok) return err(new Error(`Webhook送信失敗: HTTP ${res.status}`));
@@ -330,8 +338,92 @@ export function createServer(client: BaseClient): McpServer {
     } catch (e) { return err(e); }
   });
 
+  server.registerTool(
+    "shop_insights",
+    {
+      title: "ショップ分析・改善提案",
+      description:
+        "商品と直近の注文をローカル計算で分析し、未発送・売り切れ・在庫僅少・説明文なし・画像なし・非公開放置を洗い出して日本語の改善提案を返します。" +
+        "「ショップの改善点を教えて」「何から直せばいい？」といった運営判断に使ってください。注文者情報は返しません。" +
+        "必要なスコープ: items.read / orders.read。",
+      inputSchema: {
+        threshold: z.number().int().min(0).max(10000).optional().describe("在庫僅少のしきい値（既定5）。"),
+        max_items: z.number().int().min(1).max(1000).optional().describe("走査する商品の最大件数（既定200）。"),
+        ordered_from_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("売上集計開始日（YYYY-MM-DD、JST）。"),
+        ordered_to_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("売上集計終了日（YYYY-MM-DD、JST）。"),
+      },
+      annotations: readOnly,
+    },
+    async (args) => {
+      try {
+        const maxItems = args.max_items ?? 200;
+        const items: ItemLike[] = [];
+        for (let offset = 0; offset < maxItems; offset += 100) {
+          const batch = await client.get<ItemLike[]>("/api/items", { limit: Math.min(100, maxItems - offset), offset });
+          items.push(...batch);
+          if (batch.length < 100) break;
+        }
+        const data = await client.post<{ orders: OrderSummaryLike[] }>("/api/orders/search", {
+          ordered_from_date: args.ordered_from_date,
+          ordered_to_date: args.ordered_to_date,
+          limit: 200,
+          page: 1,
+          sort: "ordered_desc",
+        });
+        return ok(analyzeShop(items, data.orders ?? [], args.threshold ?? 5));
+      } catch (e) {
+        return err(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    "create_item_draft",
+    {
+      title: "商品下書き作成（非公開固定）",
+      description:
+        "商品を非公開の下書きとして作成します。BASE API仕様上、作成時は常に非公開です。公開はこのツールではできません。" +
+        "安全のため、環境変数 BASE_MCP_ENABLE_WRITE=1 が必要で、confirm=true を指定しない限りプレビュー（dry-run）だけを返します。" +
+        "必要なスコープ: items.create。",
+      inputSchema: {
+        name: z.string().min(1).max(255).describe("商品名。"),
+        price: z.number().int().min(0).max(100_000_000).describe("価格（円）。"),
+        stock: z.number().int().min(0).max(1_000_000).optional().describe("在庫数（既定0）。"),
+        detail: z.string().max(100_000).optional().describe("商品説明文。"),
+        identifier: z.string().max(255).optional().describe("商品コード（任意）。"),
+        confirm: z.boolean().optional().describe("trueのときだけ実際に作成します。省略時はプレビューだけ返します。"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    },
+    async (args) => {
+      try {
+        const payload = {
+          name: args.name,
+          price: args.price,
+          stock: args.stock ?? 0,
+          ...(args.detail !== undefined ? { detail: args.detail } : {}),
+          ...(args.identifier !== undefined ? { identifier: args.identifier } : {}),
+          visible: false,
+        };
+        if (!args.confirm) {
+          return ok({ dry_run: true, will_create_visible: false, payload, note: "プレビューです。作成するには confirm=true を指定してください。作成しても非公開のままです。" });
+        }
+        if (process.env.BASE_MCP_ENABLE_WRITE !== "1") {
+          return err(new Error("書き込みは無効です。環境変数 BASE_MCP_ENABLE_WRITE=1 を設定し、items.create スコープのトークンを使ってください。"));
+        }
+        const created = await client.post("/api/items", payload);
+        return ok({ dry_run: false, created_visible: false, item: compactValue(created) });
+      } catch (e) {
+        return err(e);
+      }
+    },
+  );
+
   server.registerPrompt("daily_sales_report", { description: "今日の売上・未発送をまとめる" }, async () => ({
     messages: [{ role: "user", content: { type: "text", text: "sales_summaryで直近7日の売上を集計し、未発送注文があれば一覧で教えてください。" } }],
+  }));
+  server.registerPrompt("shop_improvement", { description: "ショップ改善提案を受ける" }, async () => ({
+    messages: [{ role: "user", content: { type: "text", text: "shop_insightsで改善点を洗い出し、優先順位つきで提案してください。" } }],
   }));
   server.registerPrompt("low_stock_alert", { description: "在庫僅少・売り切れを確認する" }, async () => ({
     messages: [{ role: "user", content: { type: "text", text: "low_stock_itemsで在庫5以下の商品を確認し、補充優先順位を提案してください。" } }],
