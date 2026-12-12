@@ -1,1 +1,61 @@
-{"bin":{"base-mcp-jp":"dist/index.js"},"dependencies":{"@modelcontextprotocol/sdk":"^1.32.2","zod":"^4.6.7"},"description":"BASE向け日本語MCPサーバー。ローカル実行・読み取り専用デフォルト・個人情報マスキング付きで、ショップ運営をAIから支援します。","devDependencies":{"@types/node":"^24.0.0","tsx":"^4.0.0","typescript":"^7.0.2","vitest":"^5.1.2"},"engines":{"node":">=20"},"files":["dist","README.md","LICENSE"],"keywords":["mcp","model-context-protocol","base","thebase","ベイス","ec","japanese"],"license":"MIT","main":"dist/index.js","name":"base-mcp-jp","scripts":{"build":"tsc","dev":"tsx src/index.ts","start":"node dist/index.js","test":"vitest run","typecheck":"tsc --noEmit"},"type":"module","version":"0.1.0"}
+{
+  "name": "base-mcp-jp",
+  "version": "0.2.0",
+  "description": "BASE向け日本語MCPサーバー。ローカル実行・読み取り専用デフォルト・個人情報マスキング付きで、ショップ運営をAIから支援します。",
+  "mcpName": "io.github.5himq/base-mcp",
+  "license": "MIT",
+  "homepage": "https://5himq.github.io/base-mcp/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/5himq/base-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/5himq/base-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "base",
+    "thebase",
+    "ec",
+    "ecommerce",
+    "japanese",
+    "claude",
+    "cursor"
+  ],
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "base-mcp-jp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
