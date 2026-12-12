@@ -100,3 +100,17 @@ npm run dev     # tsx で直接起動（要 BASE_ACCESS_TOKEN）
 ## ライセンス
 
 MIT
+
+## よくある質問
+
+### BASE MCPとは何ですか？
+BASE（ベイス）のネットショップ運営を、Claude DesktopやCursorなどのAIから日本語で操作できるMCPサーバーです。商品一覧・在庫確認・注文検索・売上集計・未発送チェックをAIに頼めます。
+
+### BASE APIをAIから使うには？
+BASE DevelopersでPersonal Access Tokenを発行し、本サーバーの環境変数に設定するだけです。OAuthアプリ申請は不要です。
+
+### 同人・クリエイターのBASEショップでも使えますか？
+はい。在庫僅少抽出と未発送一覧は、イベント前の在庫チェックや発送漏れ防止を想定して作っています。
+
+## キーワード
+BASE MCP / ベイス MCP / BASE API / ネットショップ AI / EC AI連携 / Claude BASE / Cursor BASE / 同人ショップ 在庫管理 / 未発送チェック
