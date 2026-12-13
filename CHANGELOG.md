@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0 (2026-12-13)
+- 判定10の新規候補58〜70を処理（限界連続回数はリセット）：間接プロンプトインジェクション防御層（#60、全出力走査・隠し文字除去・命令文言検知と警告付与）と監査ログのハッシュチェーン化（#60、改竄検知検証付き）、時間駆動スケジュール自律実行 `--scheduler`（#61、ローカル実装・読み取りと集計のみ・書き込みと危険操作は設定時点で拒否）
+- B2B導入支援パッケージ設計 docs/b2b-package.md（#58、販売開始なし）、法人調達対応パック docs/enterprise-procurement.md（#59）、賠償責任保険とBCP条件整理 docs/insurance-bcp.md（#62、加入なし）、OEM・代理店モデル設計 docs/oem-reseller.md（#63）
+- #64〜#70は理由を記録して見送り（docs/limit-loop.md）。計61ツール＋Prompts8件＋Resources4件、テスト107件。npm未公開
+
 ## 0.9.0 (2026-12-13)
 - 判定7の新規候補53〜57を実装：業務別ツールプロファイル分割 `--profile=catalog|orders|analytics|marketing|readonly` とRead-Only安全モード `--readonly`（#53、プロファイル外・書き込み系は登録自体しない）、PII自動マスキング `--mask-pii`（#54、全出力対象・UNMASKより優先）、Webhook受信基盤 `--webhook-receiver`（#56、127.0.0.1のみ・重複排除・状態キャッシュ・任意HMAC署名。公式Webhook仕様は未確認と明記）
 - BASE Apps正式掲載は公式ヘルプで「申請や公募を行っていない」を確認し、要件調査・申請準備・再開条件を docs/base-apps-listing.md に整理（#55、申請提出なし）

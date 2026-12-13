@@ -13,19 +13,22 @@ import { createServer, SERVER_NAME, SERVER_VERSION } from "./server.js";
 import { resolveToolProfile, TOOL_PROFILES } from "./tool-profiles.js";
 import { isMaskPiiMode } from "./pii.js";
 import { startWebhookReceiver } from "./webhook-receiver.js";
+import { Scheduler, parseScheduleConfig } from "./scheduler.js";
+import { readFileSync } from "node:fs";
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv.includes("--help") || argv.includes("-h")) {
     console.error(
       `${SERVER_NAME} v${SERVER_VERSION}\n` +
-        "使い方: base-mcp-jp [--mock] [--profile=<名前>] [--readonly] [--mask-pii] [--webhook-receiver]\n" +
+        "使い方: base-mcp-jp [--mock] [--profile=<名前>] [--readonly] [--mask-pii] [--webhook-receiver] [--scheduler=<設定JSON>]\n" +
         "  --mock  実APIなし・トークン不要のモックモードで起動します（環境変数 BASE_MCP_MOCK=1 でも可）。\n" +
         "          返るデータは全て架空のサンプルです。書き込みゲートは通常どおり維持されます。\n" +
         `  --profile=<名前>  業務別ツールプロファイル（${TOOL_PROFILES.join(" / ")}）。環境変数 BASE_MCP_TOOL_PROFILE でも可。\n` +
         "  --readonly  読み取り専用ツールだけを登録する安全モード（BASE_MCP_READONLY=1 でも可）。\n" +
         "  --mask-pii  全出力の個人情報を自動マスキングします（BASE_MCP_MASK_PII=1 でも可）。\n" +
         "  --webhook-receiver  Webhook受信を 127.0.0.1 で併走させます（--webhook-port=<番号>、既定8787）。\n" +
+        "  --scheduler=<設定JSON>  時間駆動の自律実行を併走させます（読み取り・集計・通知のみ、書き込み不可）。\n" +
         "通常起動には環境変数 BASE_ACCESS_TOKEN が必要です。",
     );
     return;
@@ -49,6 +52,19 @@ async function main(): Promise<void> {
       onEvent: (e) => console.error(`Webhookイベント受信: type=${e.type}`),
     });
     console.error(`Webhook受信を 127.0.0.1:${receiver.port()} で開始しました（外部公開はしません）。`);
+  }
+  const schedulerArg = argv.find((a) => a.startsWith("--scheduler="));
+  const scheduleFile = schedulerArg ? schedulerArg.slice("--scheduler=".length) : process.env.BASE_MCP_SCHEDULE_FILE;
+  if (scheduleFile) {
+    const jobs = parseScheduleConfig(readFileSync(scheduleFile, "utf8"));
+    const scheduler = new Scheduler(
+      client,
+      jobs,
+      (r) => console.error(`[scheduler] ${r.job}: ${r.summary}`),
+      (job, e) => console.error(`[scheduler] ${job.name} 失敗: ${e.message}`),
+    );
+    scheduler.start();
+    console.error(`スケジューラを開始しました（${jobs.length}件、読み取り・集計のみ、外部公開はしません）。`);
   }
   const transport = new StdioServerTransport();
   await server.connect(transport);

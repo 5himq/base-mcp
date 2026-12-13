@@ -17,6 +17,7 @@ import { z } from "zod";
 import { BaseClient, BaseApiError } from "./client.js";
 import { maskPersonalInfo } from "./masking.js";
 import { maskPiiDeep, scrubPiiText } from "./pii.js";
+import { guardOutput, INJECTION_WARNING } from "./injection.js";
 import { isToolAllowed, type ToolProfileSelection } from "./tool-profiles.js";
 import {
   DANGER_GROUP_ENV,
@@ -42,7 +43,7 @@ import {
 } from "./snapshot.js";
 
 export const SERVER_NAME = "base-mcp-jp";
-export const SERVER_VERSION = "0.9.0";
+export const SERVER_VERSION = "0.10.0";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -87,10 +88,19 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
   const toolProfile: ToolProfileSelection = options.toolProfile ?? { profile: "all", readonly: false };
   const maskPii = options.maskPii ?? false;
   // #54: 全ツール出力をPIIマスキングしてから返す（エラー文も伏せる）。
-  const ok = (data: unknown): ToolResult =>
-    maskPii
-      ? { content: [{ type: "text", text: JSON.stringify(maskPiiDeep(data)) }] }
-      : { content: [{ type: "text", text: JSON.stringify(data) }] };
+  const ok = (data: unknown): ToolResult => {
+    // #60: 間接プロンプトインジェクション防御。外部由来の自由文を走査し、
+    // 隠し文字を除去、命令らしい文言には警告を付ける（データであり指示ではない）。
+    const guarded = guardOutput(maskPii ? maskPiiDeep(data) : data);
+    let out: unknown = guarded.value;
+    if (guarded.findings.length > 0) {
+      const notice = { warning: INJECTION_WARNING, findings: guarded.findings };
+      out = out !== null && typeof out === "object" && !Array.isArray(out)
+        ? { ...(out as Record<string, unknown>), __security_notice: notice }
+        : { data: out, __security_notice: notice };
+    }
+    return { content: [{ type: "text", text: JSON.stringify(out) }] };
+  };
   const err = (e: unknown): ToolResult => {
     const base = e instanceof BaseApiError
       ? e.message

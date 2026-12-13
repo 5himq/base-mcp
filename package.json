@@ -1,6 +1,6 @@
 {
   "name": "base-mcp-jp",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "BASE向け日本語MCPサーバー。ローカル実行・読み取り専用デフォルト・個人情報マスキング付きで、商品・種類・画像・カテゴリ・在庫・注文・売上分析までショップ運営をAIから支援します。",
   "mcpName": "io.github.5himq/base-mcp-jp",
   "license": "MIT",
