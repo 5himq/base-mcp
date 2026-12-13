@@ -1,4 +1,4 @@
-/** v0.24.0 候補215〜220: 損益分岐・閾値・品揃え・回転・コホート・作業優先順位（読み取り/生成のみ、個人情報なし）。 */
+/** v0.0.24 候補215〜220: 損益分岐・閾値・品揃え・回転・コホート・作業優先順位（読み取り/生成のみ、個人情報なし）。 */
 const num=(v:any)=>Number(v??0)||0;
 const name=(i:any)=>String(i?.name??i?.title??"");
 const round2=(n:number)=>Math.round(n*100)/100;
@@ -51,7 +51,7 @@ export function assortmentGapPlan(items:any[]){
 export function inventoryTurnoverPlan(items:any[],orders:any[],days=90,targetDays=60){
   const sold=new Map<string,number>();
   for(const o of validOrders(orders))for(const it of linesOf(o)){
-    const k=String(it.item_id??it.id??""); if(k)sold.set(k,(sold.get(k)??0)+Math.max(1,num(it.quantity??it.count??1)));}
+    const k=String(it.item_id??it.id??""); if(k)sold.set(k,(sold.get(k)??0)+(it.status==="cancelled"?0:Math.max(0,num(it.quantity??it.count??1))));}
   const rows=items.filter(i=>num(i.stock)>0&&num(i.price)>0).map(i=>{
     const q=sold.get(String(i.id))??0; const daily=q/days;
     const turnoverDays=daily>0?Math.round(num(i.stock)/daily):null;
@@ -68,7 +68,7 @@ export function cohortRetentionPlan(orders:any[]){
   const byCustomer=new Map<string,string[]>();
   for(const o of validOrders(orders)){
     const cid=String(o.customer_id_hash??o.customer_hash??""); if(!cid)continue;
-    const d=String(o.ordered_at??o.created_at??"").slice(0,7); if(!/^\d{4}-\d{2}$/.test(d))continue;
+    const _dt=new Date(String(o.ordered_at??o.created_at??"")); const d=isNaN(_dt.getTime())?"":new Date(_dt.getTime()+9*3600000).toISOString().slice(0,7); // #267 JST月 if(!/^\d{4}-\d{2}$/.test(d))continue;
     const arr=byCustomer.get(cid)??[]; arr.push(d); byCustomer.set(cid,arr);}
   const cohorts=new Map<string,{customers:number,repeaters:number}>();
   for(const months of byCustomer.values()){months.sort();const first=months[0];

@@ -51,7 +51,7 @@ export function parseShopProfiles(env: NodeJS.ProcessEnv): ShopProfile[] {
       if (!PROFILE_NAME_RE.test(name)) {
         throw new Error(`プロファイル名が不正です: "${name}"。英数字・ハイフン・アンダースコア（64文字以内）で指定してください。`);
       }
-      if (!ENV_NAME_RE.test(tokenEnv)) {
+      if (!ENV_NAME_RE.test(tokenEnv) || !(tokenEnv==="BASE_ACCESS_TOKEN"||tokenEnv.startsWith("BASE_MCP_TOKEN_"))) { // #271 任意env送信防止
         throw new Error(
           `プロファイル "${name}" のトークン環境変数名が不正です: "${tokenEnv}"。` +
             "大文字英数字・アンダースコアの環境変数名を指定してください（トークンの値そのものは書かないでください）。",
@@ -68,10 +68,12 @@ export function parseShopProfiles(env: NodeJS.ProcessEnv): ShopProfile[] {
       profiles.push({ name: alias, tokenEnv: tokenEnvForAlias(alias), source: "shops" });
     }
   }
-  const seen = new Set<string>();
+  const seen = new Set<string>(); const seenEnv = new Set<string>();
   for (const p of profiles) {
     if (seen.has(p.name)) throw new Error(`プロファイル名が重複しています: "${p.name}"。`);
     seen.add(p.name);
+    if (seenEnv.has(p.tokenEnv)) throw new Error(`トークン環境変数名が衝突しています: "${p.tokenEnv}"。別店舗が同じトークンになるため定義を見直してください。`); // #271
+    seenEnv.add(p.tokenEnv);
   }
   return profiles;
 }

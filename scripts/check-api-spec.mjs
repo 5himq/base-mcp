@@ -11,7 +11,7 @@
  * スコープの変更は検出できない（運用は docs/api-spec-tracking.md）。
  */
 
-// 実装済みエンドポイント一覧（正: docs/api-coverage.md、v0.6.0で37件中37件）
+// 実装済みエンドポイント一覧（正: docs/api-coverage.md、v0.0.6で37件中37件）
 // 公式に増減があったら、実装とあわせて本一覧と api-coverage.md を更新すること。
 const IMPLEMENTED = [
   "DELETE /api/item_categories/{id}",

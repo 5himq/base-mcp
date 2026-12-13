@@ -6,11 +6,11 @@ topics: ["mcp", "base", "ec", "typescript"]
 published: false
 ---
 
-> **状態：Hydrogen添削待ち・未公開。** v0.10.0時点の事実（base-mcp-jp、61ツール＋Prompts 8件＋Resources 4件、公式エンドポイント37件中37件実装、テスト107件合格、危険操作12件は既定無効、npm公開済み）に基づく下書きです。
+> **状態：Hydrogen添削待ち・未公開。** v0.0.10時点の事実（base-mcp-jp、61ツール＋Prompts 8件＋Resources 4件、公式エンドポイント37件中37件実装、テスト107件合格、危険操作12件は既定無効、npm公開済み）に基づく下書きです。
 
 # BASEのショップ運営をAIに頼める日本語MCPサーバーを作った
 
-ネットショップ作成サービス「BASE」の運営を、MCPクライアント上のAIから日本語で支援できるMCP（Model Context Protocol）サーバー「base-mcp-jp」を作りました。v0.10.0時点で61ツール＋Prompts 8件＋Resources 4件、公式エンドポイント37件中37件を実装し、テスト107件が合格しています。npmに公開済みで、`npx -y base-mcp-jp` で導入できます。
+ネットショップ作成サービス「BASE」の運営を、MCPクライアント上のAIから日本語で支援できるMCP（Model Context Protocol）サーバー「base-mcp-jp」を作りました。v0.0.10時点で61ツール＋Prompts 8件＋Resources 4件、公式エンドポイント37件中37件を実装し、テスト107件が合格しています。npmに公開済みで、`npx -y base-mcp-jp` で導入できます。
 
 - GitHub: https://github.com/5himq/base-mcp-jp
 - 非公式ツールです。BASE株式会社とは関係がありません。BASE API v2（β）を利用しています。

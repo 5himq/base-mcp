@@ -16,6 +16,8 @@
 import type { BaseClient } from "./client.js";
 import { jstDate } from "./analysis.js";
 import { jstToday } from "./dates.js";
+import { normalizeOrders } from "./normalize.js";
+import { findUndispatched } from "./analysis.js";
 
 /** 自律実行を許可するタスク（読み取り・集計・通知のみ）。 */
 export const SCHEDULABLE_TASKS = ["low_stock_check", "undispatched_check", "daily_sales_summary"] as const;
@@ -44,6 +46,7 @@ export function parseSchedule(schedule: string): { kind: "interval"; minutes: nu
   const interval = schedule.match(/^interval:(\d+)(m|h)$/);
   if (interval) {
     const minutes = Number(interval[1]) * (interval[2] === "h" ? 60 : 1);
+    if (minutes > 31*24*60) throw new Error(`間隔が長すぎます（最大31日）: ${schedule}`);
     if (minutes < 5) throw new Error(`間隔が短すぎます（最小5分）: ${schedule}`);
     return { kind: "interval", minutes };
   }
@@ -87,8 +90,12 @@ export function nextRunAt(schedule: string, from: Date, lastRun?: Date): Date {
 export function parseScheduleConfig(json: string): ScheduleJob[] {
   const raw = JSON.parse(json) as unknown;
   if (!Array.isArray(raw)) throw new Error("スケジュール設定は配列で指定してください");
+  const names=new Set<string>();
   return raw.map((entry, i) => {
+    if(!entry||typeof entry!=="object") throw new Error(`${i+1}件目: オブジェクトで指定してください`);
     const job = entry as Partial<ScheduleJob>;
+    if(typeof job.name==="string"){if(names.has(job.name))throw new Error(`ジョブ名が重複しています: ${job.name}`);names.add(job.name);}
+    if(job.threshold!==undefined&&(!Number.isInteger(job.threshold)||job.threshold<0))throw new Error(`${job.name}: thresholdは0以上の整数です`);
     if (typeof job.name !== "string" || job.name.length === 0) throw new Error(`${i + 1}件目: nameが必要です`);
     if (!(SCHEDULABLE_TASKS as readonly string[]).includes(job.task ?? "")) {
       throw new Error(
@@ -113,19 +120,19 @@ export async function runScheduledJob(client: BaseClient, job: ScheduleJob, now 
     const low = items.filter((it) => typeof it.stock === "number" && it.stock <= threshold).length;
     return { ...base, summary: `在庫${threshold}以下の商品が${low}件あります（先頭100件中）`, detail: { low_stock: low, checked: items.length } };
   }
-  const data = await client.post<{ orders: OrderLike[] }>("/api/orders/search", {
+  const data = await client.post<{ orders: OrderLike[]; pagination?: { has_next?: boolean } }>("/api/orders/search", {
     limit: 200, page: 1, sort: "ordered_desc",
   });
-  const orders = data.orders ?? [];
+  const orders = normalizeOrders(data.orders ?? []) as OrderLike[];
   if (job.task === "undispatched_check") {
-    const undispatched = orders.filter((o) => o.status === "ordered" || o.status === "paid").length;
+    const undispatched = findUndispatched(orders as never, now).length;
     return { ...base, summary: `未発送の注文が${undispatched}件あります（直近200件中）`, detail: { undispatched, checked: orders.length } };
   }
   // 本日判定はJST日付で行う（#96）。ordered_at のUTC日付と混同しない。
   const today = jstToday(now);
   const todays = orders.filter((o) => o.ordered_at && jstDate(o.ordered_at) === today && o.status !== "cancelled");
   const total = todays.reduce((sum, o) => sum + (o.total ?? 0), 0);
-  return { ...base, summary: `本日の売上は${todays.length}件・合計${total}円です`, detail: { orders: todays.length, total } };
+  return { ...base, summary: `本日の売上は${todays.length}件・合計${total}円です（直近200件中${data.pagination?.has_next ? "、取得上限のため途中集計" : ""}）`, detail: { orders: todays.length, total, checked: orders.length, truncated: data.pagination?.has_next ? 1 : 0 } };
 }
 
 /**
@@ -158,9 +165,11 @@ export class Scheduler {
     const now = this.nowFn();
     const next = nextRunAt(job.schedule, now, this.lastRun.get(job.name));
     const delay = Math.max(0, next.getTime() - now.getTime());
+    const capped = Math.min(delay, 2_147_483_647);
     const timer = setTimeout(() => {
+      if (delay > capped) { this.arm(job); return; }
       void this.fire(job).finally(() => this.arm(job));
-    }, delay);
+    }, capped);
     if (typeof timer === "object" && "unref" in timer) timer.unref();
     this.timers.push(timer);
   }

@@ -1,4 +1,4 @@
-/** v0.16.0 候補131〜140: 読み取り専用ローカル分析（純粋関数）。 */
+/** v0.0.16 候補131〜140: 読み取り専用ローカル分析（純粋関数）。 */
 import type { ItemFull } from "./insights2.js";
 import type { OrderLike } from "./insights3.js";
 const rate=(n:number,d:number)=>d?+(n/d).toFixed(4):0;

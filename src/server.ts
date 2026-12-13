@@ -16,6 +16,7 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mc
 import { z } from "zod";
 import { BaseClient, BaseApiError } from "./client.js";
 import { maskPersonalInfo, hideEmailFields } from "./masking.js";
+import { normalizeOrder, normalizeOrders } from "./normalize.js";
 import { maskPiiDeep, scrubPiiText, customerHash } from "./pii.js";
 import { guardOutput, guardErrorText, INJECTION_WARNING } from "./injection.js";
 import { isToolAllowed, type ToolProfileSelection } from "./tool-profiles.js";
@@ -58,7 +59,7 @@ import {
 } from "./snapshot.js";
 
 export const SERVER_NAME = "base-mcp-jp";
-export const SERVER_VERSION = "0.26.0";
+export const SERVER_VERSION = "0.0.30";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -139,11 +140,12 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
   const pinnedClient = (): BaseClient => callContext.getStore()?.client ?? client;
   const pinnedProfile = (): string => callContext.getStore()?.profile ?? activeProfile;
 
-  async function fetchItems(c: BaseClient, maxItems: number): Promise<ItemLike[]> {
+  async function fetchItems(c: BaseClient, maxItems: number, visible?: boolean): Promise<ItemLike[]> {
     const items: ItemLike[] = [];
     for (let offset = 0; offset < maxItems; offset += 100) {
-      const batch = await c.get<ItemLike[]>("/api/items", { limit: Math.min(100, maxItems - offset), offset });
-      items.push(...batch);
+      const batch = await c.get<ItemLike[]>("/api/items", { visible: visible === undefined ? undefined : String(visible), limit: Math.min(100, maxItems - offset), offset });
+      const seenIds = new Set(items.map((i) => i.id));
+      items.push(...batch.filter((i) => !seenIds.has(i.id))); // #272: offsetずれによる重複排除
       if (batch.length < 100) break;
     }
     return items;
@@ -163,8 +165,11 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
         "/api/orders/search",
         { ordered_from_date: from, ordered_to_date: to, limit: 200, page, sort: "ordered_desc" },
       );
-      orders.push(...(data.orders ?? []));
-      if (!data.pagination?.has_next) break;
+      const seenKeys = new Set(orders.map((o) => o.unique_key));
+      const fresh=(data.orders ?? []).filter((o) => { if(seenKeys.has(o.unique_key))return false; seenKeys.add(o.unique_key); return true; });
+      orders.push(...normalizeOrders(fresh)); // #265/#272/#281 ページ内重複も排除
+      if (!data.pagination || data.pagination.has_next === undefined) { if ((data.orders ?? []).length >= 200) truncated = true; break; }
+      if (!data.pagination.has_next) break;
       if (page === maxPages) truncated = true;
     }
     return { orders, truncated };
@@ -252,8 +257,14 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
           const targets: number[] = [];
           if (typeof a.item_id === "number") targets.push(a.item_id);
           if ((name === "delete_item" || name === "set_item_visibility") && typeof a.confirm_target_id === "string") targets.push(Number(a.confirm_target_id));
-          if (Array.isArray(a.items)) for (const x of a.items as Array<Record<string,unknown>>) if (typeof x?.item_id === "number") targets.push(x.item_id);
+          const collectIds=(v:unknown,depth=0):void=>{ if(depth>4||v===null||typeof v!=="object")return;
+            if(Array.isArray(v)){for(const x of v)collectIds(x,depth+1);return;}
+            const r=v as Record<string,unknown>; if(typeof r.item_id==="number")targets.push(r.item_id);
+            for(const k of ["items","entries","lines"]) if(k in r)collectIds(r[k],depth+1); };
+          collectIds(a); // #269: entries[]等の迂回防止
           const protectedCats = parseProtectedItemIds(process.env.BASE_MCP_PROTECTED_CATEGORY_IDS);
+          for(const ck of ["category_id","parent_id","neighbor_category_id"]) if (typeof a[ck] === "number" && protectedCats.has(a[ck] as number))
+            return err(new Error(`カテゴリID ${a[ck]} は BASE_MCP_PROTECTED_CATEGORY_IDS で保護されているため実行しませんでした。`));
           if (typeof a.category_id === "number" && protectedCats.has(a.category_id))
             return err(new Error(`カテゴリID ${a.category_id} は BASE_MCP_PROTECTED_CATEGORY_IDS で保護されているため実行しませんでした。`));
           const hit = targets.find(id => protectedIds.has(id));
@@ -262,8 +273,9 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
           if (process.env.BASE_MCP_MAX_WRITES_PER_SESSION !== undefined && budget === null)
             return err(new Error("BASE_MCP_MAX_WRITES_PER_SESSION は1以上の整数で指定してください。安全のため書き込みを実行しませんでした。"));
           if (budget !== null) {
-            if (writeCount >= budget) return err(new Error(`セッション書き込み上限（${budget}回）に達したため実行しませんでした。続ける場合は上限を見直して再起動してください。`));
-            writeCount++;
+            const bulkN=Math.max(1,...["entries","items","file_ids","lines"].map(k=>Array.isArray(a[k])?(a[k] as unknown[]).length:1));
+            if (writeCount + bulkN > budget) return err(new Error(`セッション書き込み上限（${budget}回）に達するため実行しませんでした（今回${bulkN}件）。続ける場合は上限を見直して再起動してください。`));
+            writeCount += bulkN;
           }
         }
         return callContext.run({ client, profile: activeProfile }, () => cb(...args));
@@ -464,24 +476,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     async (args) => {
       try {
         assertDateRange(args.ordered_from_date, args.ordered_to_date);
-        const maxPages = args.max_pages ?? 5;
-        const orders: OrderSummaryLike[] = [];
-        let truncated = false;
-        for (let page = 1; page <= maxPages; page++) {
-          const data = await pinnedClient().post<{ orders: OrderSummaryLike[]; pagination?: { has_next?: boolean } }>(
-            "/api/orders/search",
-            {
-              ordered_from_date: args.ordered_from_date,
-              ordered_to_date: args.ordered_to_date,
-              limit: 200,
-              page,
-              sort: "ordered_desc",
-            },
-          );
-          orders.push(...(data.orders ?? []));
-          if (!data.pagination?.has_next) break;
-          if (page === maxPages) truncated = true;
-        }
+        const { orders, truncated } = await fetchOrders(pinnedClient(), args.ordered_from_date, args.ordered_to_date, args.max_pages ?? 5);
         return ok({
           period: { from: args.ordered_from_date ?? null, to: args.ordered_to_date ?? null },
           fetched_orders: orders.length,
@@ -531,20 +526,12 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
       try {
         const threshold = args.threshold ?? 5;
         const maxItems = args.max_items ?? 200;
-        const items: ItemLike[] = [];
-        for (let offset = 0; offset < maxItems; offset += 100) {
-          const batch = await pinnedClient().get<ItemLike[]>("/api/items", {
-            visible: args.include_hidden === false ? "true" : undefined,
-            limit: Math.min(100, maxItems - offset),
-            offset,
-          });
-          items.push(...batch);
-          if (batch.length < 100) break;
-        }
+const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden === false ? true : undefined); // #287 重複排除+打ち切り開示
         const low = findLowStock(items, threshold);
         return ok({
           threshold,
           scanned_items: items.length,
+          items_truncated_possible: items.length >= maxItems,
           low_stock_count: low.length,
           sold_out_count: low.filter((e) => e.stock === 0).length,
           items: low,
@@ -570,17 +557,20 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     description: "在庫僅少・売り切れをSlackまたはDiscordのWebhookへ通知します。環境変数BASE_MCP_WEBHOOK_URLが必要です。dry_run既定trueで、送信にはconfirm=trueとdry_run=falseの両方が必要です。",
     inputSchema: {
       threshold: z.number().int().min(0).max(1000).optional(),
+      max_items: z.number().int().min(1).max(1000).optional().describe("走査する商品の最大件数（既定200）。"),
       ...notifyArgs,
     },
     annotations: { readOnlyHint: false },
   }, async (args) => {
     try {
-      const items = await fetchItems(pinnedClient(), 200);
+      const maxItems = args.max_items ?? 200;
+      const items = await fetchItems(pinnedClient(), maxItems);
+      const truncated = items.length >= maxItems; // #287 打ち切りを通知文にも明示
       const low = findLowStock(items, args.threshold ?? 5);
-      const text = low.length ? `在庫アラート: ${low.length}件\n` + low.map((e)=>`- ${e.item_name} 在庫${e.stock}`).join("\n") : "在庫アラート: 対象なし";
-      if (!shouldSendNotify(args)) return ok({ dry_run: true, count: low.length, text, note: notifyDryRunNote });
+      const text = (low.length ? `在庫アラート: ${low.length}件\n` + low.map((e)=>`- ${e.item_name} 在庫${e.stock}`).join("\n") : "在庫アラート: 対象なし") + (truncated ? `\n※商品${maxItems}件まで走査（途中集計の可能性あり）` : "");
+      if (!shouldSendNotify(args)) return ok({ dry_run: true, count: low.length, scanned_items: items.length, items_truncated_possible: truncated, text, note: notifyDryRunNote });
       const sent = await sendWebhook(text);
-      return ok({ notified: true, count: low.length, webhook: sent });
+      return ok({ notified: true, count: low.length, scanned_items: items.length, items_truncated_possible: truncated, webhook: sent });
     } catch (e) { return err(e); }
   });
 
@@ -603,21 +593,9 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     async (args) => {
       try {
         const maxItems = args.max_items ?? 200;
-        const items: ItemLike[] = [];
-        for (let offset = 0; offset < maxItems; offset += 100) {
-          const batch = await pinnedClient().get<ItemLike[]>("/api/items", { limit: Math.min(100, maxItems - offset), offset });
-          items.push(...batch);
-          if (batch.length < 100) break;
-        }
-        assertDateRange(args.ordered_from_date, args.ordered_to_date);
-        const data = await pinnedClient().post<{ orders: OrderSummaryLike[] }>("/api/orders/search", {
-          ordered_from_date: args.ordered_from_date,
-          ordered_to_date: args.ordered_to_date,
-          limit: 200,
-          page: 1,
-          sort: "ordered_desc",
-        });
-        return ok(analyzeShop(items, data.orders ?? [], args.threshold ?? 5));
+        const items = await fetchItems(pinnedClient(), maxItems); // #287
+        const { orders, truncated } = await fetchOrders(pinnedClient(), args.ordered_from_date, args.ordered_to_date);
+        return ok({ ...analyzeShop(items, orders, args.threshold ?? 5), scanned_items: items.length, items_truncated_possible: items.length >= maxItems, orders_scanned: orders.length, orders_truncated: truncated });
       } catch (e) {
         return err(e);
       }
@@ -685,14 +663,14 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     annotations: { readOnlyHint: false },
   }, async (args) => {
     try {
-      const { orders } = await fetchOrders(pinnedClient(), args.ordered_from_date, args.ordered_to_date);
+      const { orders, truncated } = await fetchOrders(pinnedClient(), args.ordered_from_date, args.ordered_to_date);
       const list = findUndispatched(orders).filter((e) => e.age_days >= (args.min_age_days ?? 0));
-      const text = list.length
+      const text = (list.length
         ? `未発送アラート: ${list.length}件\n` + list.slice(0, 20).map((e) => `- ${e.unique_key} ${e.age_days}日経過 ${e.total.toLocaleString("ja-JP")}円`).join("\n")
-        : "未発送アラート: 対象なし";
-      if (!shouldSendNotify(args)) return ok({ dry_run: true, count: list.length, undispatched: list, text, note: notifyDryRunNote });
+        : "未発送アラート: 対象なし") + (truncated ? "\n※取得上限のため途中集計です" : "");
+      if (!shouldSendNotify(args)) return ok({ dry_run: true, count: list.length, truncated, undispatched: list, text, note: notifyDryRunNote });
       const sent = await sendWebhook(text);
-      return ok({ notified: true, count: list.length, webhook: sent });
+      return ok({ notified: true, count: list.length, truncated, webhook: sent });
     } catch (e) { return err(e); }
   });
 
@@ -756,7 +734,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
         for (const shop of shops) {
           try {
             const user = await shop.client.get<{ shop?: { name?: string; url?: string } }>("/api/user");
-            const { orders } = await fetchOrders(shop.client, args.ordered_from_date, args.ordered_to_date);
+            const { orders, truncated } = await fetchOrders(shop.client, args.ordered_from_date, args.ordered_to_date);
             const items = await fetchItems(shop.client, 200);
             const s = summarizeSales(orders);
             totalSales += s.total_sales;
@@ -767,7 +745,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
               shop_name: user.shop?.name ?? null,
               shop_url: user.shop?.url ?? null,
               sales: s,
-              low_stock_count: findLowStock(items, args.threshold ?? 5).length,
+              low_stock_count: findLowStock(items, args.threshold ?? 5).length, orders_truncated: truncated, items_scanned: items.length, items_truncated_possible: items.length >= 200,
             });
           } catch (e) {
             results.push({ alias: shop.alias, error: e instanceof Error ? e.message : String(e) });
@@ -1014,7 +992,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
       const { orders, truncated } = await fetchOrders(pinnedClient(), args.ordered_from_date, args.ordered_to_date, args.max_pages ?? 5);
       const details = await fetchOrderDetails(orders, args.max_order_details ?? 50);
       const items = await fetchItems(pinnedClient(), args.max_items ?? 200);
-      return ok({ ...analyzeBestSellers(details, items), fetched_orders: orders.length, truncated });
+      return ok({ ...analyzeBestSellers(details, items), fetched_orders: orders.length, truncated, details_eligible: orders.filter((o)=>o.status!=="cancelled").length, details_fetched: details.length, details_truncated: orders.filter((o)=>o.status!=="cancelled").length > (args.max_order_details ?? 50), items_scanned: items.length, items_truncated_possible: items.length >= (args.max_items ?? 200) });
     } catch (e) { return err(e); }
   });
 
@@ -1026,12 +1004,12 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
   }, async (args) => {
     try {
       const items = await fetchItems(pinnedClient(), args.max_items ?? 200);
-      let details: OrderDetailLike[] = [];
+      let details: OrderDetailLike[] = []; let ordersTruncated = false;
       if ((args.max_order_details ?? 0) > 0) {
-        const { orders } = await fetchOrders(pinnedClient(), args.ordered_from_date, args.ordered_to_date, args.max_pages ?? 5);
-        details = await fetchOrderDetails(orders, args.max_order_details!);
+        const r = await fetchOrders(pinnedClient(), args.ordered_from_date, args.ordered_to_date, args.max_pages ?? 5); ordersTruncated = r.truncated;
+        details = await fetchOrderDetails(r.orders, args.max_order_details!);
       }
-      return ok(analyzeCategories(items as never, details));
+      return ok({ ...(analyzeCategories(items as never, details) as Record<string, unknown>), items_scanned: items.length, items_truncated_possible: items.length >= (args.max_items ?? 200), orders_truncated: ordersTruncated, details_fetched: details.length, details_truncated: (args.max_order_details ?? 0) > 0 && details.length >= (args.max_order_details ?? 0) });
     } catch (e) { return err(e); }
   });
 
@@ -1103,7 +1081,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
 
   const writeAnn = { readOnlyHint: false, destructiveHint: false, openWorldHint: true } as const;
   const idPat = /^[a-zA-Z0-9_-]+$/;
-  // 種類・画像・カテゴリ編集・並び順・ファイル・一括（v0.5.0、全て要有効化＋confirm、省略時dry-run）
+  // 種類・画像・カテゴリ編集・並び順・ファイル・一括（v0.0.5、全て要有効化＋confirm、省略時dry-run）
   server.registerTool("add_variation", {
     title: "種類追加（要有効化）",
     description: "商品に種類を追加します。在庫は作成直後0で、update_stockで設定してください。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
@@ -1156,6 +1134,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
       const ids = (Array.isArray(data) ? data : data.variations ?? []).map((v) => Number(v.id));
       return reorderSnapshot("reorder_variations", args.item_id, ids);
     };
+    { const cur=await reorderSnap(); const curIds=((cur.before as Record<string,unknown>).variation_ids??(cur.before as Record<string,unknown>).image_ids??[]) as number[]; if(JSON.stringify([...curIds].sort((a,b)=>a-b))!==JSON.stringify([...args.variation_ids].sort((a,b)=>a-b))) return err(new Error("全IDの指定が必要です（部分指定は削除迂回になるため不可）。現在のID: "+curIds.join(", "))); }
     if (!args.confirm) return ok({ dry_run: true, item_id: args.item_id, variation_ids: args.variation_ids, ...(await trySnapshot(reorderSnap)) });
     const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
     const snapshot = await reorderSnap();
@@ -1205,6 +1184,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
       const ids = (Array.isArray(data) ? data : data.images ?? []).map((i) => Number(i.id));
       return reorderSnapshot("reorder_item_images", args.item_id, ids);
     };
+    { const cur=await reorderSnap(); const curIds=((cur.before as Record<string,unknown>).variation_ids??(cur.before as Record<string,unknown>).image_ids??[]) as number[]; if(JSON.stringify([...curIds].sort((a,b)=>a-b))!==JSON.stringify([...args.image_ids].sort((a,b)=>a-b))) return err(new Error("全IDの指定が必要です（部分指定は削除迂回になるため不可）。現在のID: "+curIds.join(", "))); }
     if (!args.confirm) return ok({ dry_run: true, item_id: args.item_id, image_ids: args.image_ids, ...(await trySnapshot(reorderSnap)) });
     const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
     const snapshot = await reorderSnap();
@@ -1554,7 +1534,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     });
   } catch (e) { return err(e); } });
 
-  // ---- 危険操作12件（v0.6.0、docs/design-dangerous-ops.md） ----
+  // ---- 危険操作12件（v0.0.6、docs/design-dangerous-ops.md） ----
   // 共通: 現在状態を取得してプレビューを作り、confirm:true と
   // confirm_target_id の完全一致とグループ別フラグがそろったときだけ実行する。
   // 注文系の入出力は常にマスキングし、監査ログに対象ID以外を残さない。
@@ -1742,6 +1722,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     customer_masked: maskPersonalInfo(order.customer ?? null),
   });
   const requireOrderLines = (order: Record<string, unknown>, lineIds: number[]) => {
+    if (new Set(lineIds).size !== lineIds.length) throw new Error("注文明細IDが重複しています。"); // #273
     const ids = orderLines(order).map((l) => Number(l.id));
     const missing = lineIds.filter((id) => !ids.includes(id));
     if (missing.length > 0) {
@@ -1881,8 +1862,8 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     description: dangerDesc("dispatch_cancel", "注文明細を発送済みにします。購入者へ発送通知メールが送られ、後払い等の決済が確定します。部分発送が可能です。伝票番号・コメントは監査ログに残しません。", "不可（発送通知と決済確定は取り消せません）", "orders.read / orders.dispatch"),
     annotations: dangerAnn,
     inputSchema: {
-      unique_key: z.string().min(1),
-      order_line_ids: z.array(z.number().int().positive()).min(1).describe("発送する注文明細ID（1件以上）"),
+      unique_key: z.string().min(1).max(64),
+      order_line_ids: z.array(z.number().int().positive()).min(1).max(100).describe("発送する注文明細ID（1件以上）"),
       delivery_company_id: z.number().int().positive().optional(),
       tracking_number: z.string().max(255).optional(),
       comment: z.string().max(1000).optional(),
@@ -1919,8 +1900,8 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     description: dangerDesc("dispatch_cancel", "注文明細をキャンセルします。決済がキャンセルされ、購入者へキャンセル通知メールが送られます。部分キャンセルは代引き等一部の決済手段に限られ、それ以外は未発送明細を全て指定する必要があります。", "不可", "orders.read / orders.cancel"),
     annotations: dangerAnn,
     inputSchema: {
-      unique_key: z.string().min(1),
-      order_line_ids: z.array(z.number().int().positive()).min(1).describe("キャンセルする注文明細ID（1件以上）"),
+      unique_key: z.string().min(1).max(64),
+      order_line_ids: z.array(z.number().int().positive()).min(1).max(100).describe("キャンセルする注文明細ID（1件以上）"),
       ...confirmArgs,
     },
   }, async ({ unique_key, order_line_ids, confirm, confirm_target_id, confirm_profile }) => {
@@ -1949,22 +1930,22 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     description: dangerDesc("order_personal_update", "注文の明細・送料・金額調整を全置換で更新します。全明細の指定が必須で、数量0の明細はキャンセルされます。金額が同じでもショップと購入者へ変更メールが送られ、決済金額も変更される場合があります。", "一部可（変更メールと決済金額変更は取り消せません）", "orders.read / orders.update"),
     annotations: dangerAnn,
     inputSchema: {
-      unique_key: z.string().min(1),
+      unique_key: z.string().min(1).max(64),
       lines: z.array(z.object({
         id: z.number().int().positive(),
-        price: z.number().int().min(0),
-        amount: z.number().int().min(0).describe("数量。0でその明細をキャンセル"),
-        shipping_fee: z.number().int().min(0),
-        options: z.array(z.object({ option_id: z.number().int().positive(), price: z.number().int().min(0) })),
-      })).min(1),
+        price: z.number().int().min(0).max(100_000_000),
+        amount: z.number().int().min(0).max(100000).describe("数量。0でその明細をキャンセル"),
+        shipping_fee: z.number().int().min(0).max(100_000_000),
+        options: z.array(z.object({ option_id: z.number().int().positive(), price: z.number().int().min(0).max(100_000_000) })).max(50),
+      })).min(1).max(100),
       shipping_lines: z.array(z.object({
-        order_line_ids: z.array(z.number().int().positive()),
-        shipping_fee: z.number().int().min(0),
+        order_line_ids: z.array(z.number().int().positive()).max(100),
+        shipping_fee: z.number().int().min(0).max(100_000_000),
       })).describe("明細グループ送料。使わない注文は空配列"),
       amounts: z.object({
-        shipping_fee: z.number().int().min(0),
+        shipping_fee: z.number().int().min(0).max(100_000_000),
         coupon_discount: z.object({ amount: z.number().int().min(0) }),
-        adjustment: z.object({ amount: z.number().int().max(0).describe("金額調整（0以下）") }),
+        adjustment: z.object({ amount: z.number().int().min(-100_000_000).max(0).describe("金額調整（0以下）") }),
       }),
       ...confirmArgs,
     },
@@ -1976,6 +1957,8 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     if (JSON.stringify(currentIds) !== JSON.stringify(proposedIds)) {
       throw new Error(`全明細の指定が必要です。現在の明細ID: ${currentIds.join(", ")} / 指定: ${proposedIds.join(", ")}`);
     }
+    if (confirm && lines.some((l) => l.amount === 0) && !envFlag(process.env.BASE_MCP_ENABLE_DISPATCH_CANCEL))
+      throw new Error("数量0（明細キャンセル）を含むため BASE_MCP_ENABLE_DISPATCH_CANCEL=1 も必要です。");
     const proposedSubtotal = lines.reduce((sum, l) => sum + l.price * l.amount + l.shipping_fee +
       l.options.reduce((s2, o) => s2 + o.price * l.amount, 0), 0);
     return runDangerous({
@@ -2000,7 +1983,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     description: dangerDesc("order_personal_update", "注文の購入者メールアドレスを変更します。氏名・住所は変更しません。ショップと購入者へ変更通知メールが送られます。新しいメールアドレスは表示・監査ログではマスキングされます。", "一部可（通知メールは取り消せません）", "orders.read / orders.update"),
     annotations: dangerAnn,
     inputSchema: {
-      unique_key: z.string().min(1),
+      unique_key: z.string().min(1).max(64),
       mail_address: z.string().email().max(255),
       ...confirmArgs,
     },
@@ -2028,7 +2011,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     description: dangerDesc("order_personal_update", "注文の配送先（氏名・住所・電話）を変更します。配送先の国は変更できません。ショップと購入者へお届け先変更メールが送られます。入力値は表示・監査ログではマスキングされます。", "一部可（通知メールは取り消せません）", "orders.read / orders.update"),
     annotations: dangerAnn,
     inputSchema: {
-      unique_key: z.string().min(1),
+      unique_key: z.string().min(1).max(64),
       name_first: z.string().min(1),
       name_last: z.string().min(1),
       zip_code: z.string().min(1),
@@ -2066,7 +2049,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     description: dangerDesc("order_personal_update", "注文の配送希望日・時間帯を変更します。両方nullで希望を解除できます。ショップと購入者へ変更通知メールが送られます。時間帯は開始・終了時刻を連結した4桁（例: 1214）です。", "一部可（通知メールは取り消せません）", "orders.read / orders.update"),
     annotations: dangerAnn,
     inputSchema: {
-      unique_key: z.string().min(1),
+      unique_key: z.string().min(1).max(64),
       delivery_date: dateString().nullable().optional().describe("YYYY-MM-DD。nullで解除"),
       delivery_time_zone: z.string().regex(/^\d{4}$/).nullable().optional().describe("例: 1214。nullで解除"),
       ...confirmArgs,
@@ -2195,8 +2178,8 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
       return ok(envelope({
         shop: { name: shop.shop?.name ?? null, url: shop.shop?.url ?? null },
         item_count: items.length,
-        low_stock: findLowStock(items, 5).slice(0, 20),
-        undispatched: findUndispatched(orders).slice(0, 20),
+        low_stock: findLowStock(items, 5).slice(0, 20), low_stock_count: findLowStock(items, 5).length,
+        undispatched: findUndispatched(orders).slice(0, 20), undispatched_count: findUndispatched(orders).length,
         sales: summarizeSales(orders),
         period: { from, to },
         fetched_orders: orders.length,
@@ -2213,14 +2196,14 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
   });
 
 
-  // ---- v0.13.0 候補101〜110 読み取り専用分析 ----
+  // ---- v0.0.13 候補101〜110 読み取り専用分析 ----
   const itemTool=(name:string,title:string,desc:string,fn:(items:any[])=>unknown)=>server.registerTool(name,{title,description:desc+" 読み取りのみ。必要なスコープ: items.read。",inputSchema:{},annotations:readOnly},async()=>{try{const items=await fetchItems(pinnedClient(),500);return ok(envelope(fn(items as any[]),{active_profile:pinnedProfile(),items_scanned:items.length,items_scanned_max:500,items_truncated_possible:items.length>=500}));}catch(e){return err(e);}});
   itemTool("item_data_quality","商品データ品質点検","商品名・価格・説明・画像の欠落と公開中在庫切れを点検します。",itemDataQuality);
   itemTool("inventory_valuation","在庫評価額","在庫数×販売価格の評価額と上位商品を返します（原価ではありません）。",inventoryValuation);
   itemTool("duplicate_items","重複商品検出","商品名の表記ゆれを正規化して重複候補を検出します。",duplicateItems);
   itemTool("price_distribution","価格分布","価格の中央値・四分位・価格帯ヒストグラムを返します。",priceDistribution);
   server.registerTool("fulfillment_aging",{title:"未発送滞留分析",description:"未発送注文の滞留日数を区分集計し古い順に返します。個人情報なし。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(1).max(180).optional()},annotations:readOnly},async(args)=>{try{const to=jstToday();const from=addDaysToDateString(to,-((args.days??90)-1));const r=await fetchOrders(pinnedClient(),from,to);return ok(envelope({...fulfillmentAging(r.orders),period:{from,to},truncated:r.truncated},{active_profile:pinnedProfile()}));}catch(e){return err(e);}});
-  server.registerTool("search_items_local",{title:"商品キーワード検索",description:"商品名・説明をキーワードでローカル検索します。読み取りのみ。必要なスコープ: items.read。",inputSchema:{query:z.string().min(1).max(100)},annotations:readOnly},async(args)=>{try{const items=await fetchItems(pinnedClient(),500);return ok(envelope(searchItemsLocal(items as any[],args.query),{active_profile:pinnedProfile()}));}catch(e){return err(e);}});
+  server.registerTool("search_items_local",{title:"商品キーワード検索",description:"商品名・説明をキーワードでローカル検索します。読み取りのみ。必要なスコープ: items.read。",inputSchema:{query:z.string().min(1).max(100)},annotations:readOnly},async(args)=>{try{const items=await fetchItems(pinnedClient(),500);return ok(envelope(searchItemsLocal(items as any[],args.query),{active_profile:pinnedProfile(),items_scanned:items.length,items_scanned_max:500,items_truncated_possible:items.length>=500}));}catch(e){return err(e);}});
   itemTool("variation_imbalance","種類在庫偏り分析","種類ごとの在庫切れと偏りを分析します。",variationImbalance);
   itemTool("stock_concentration","在庫評価集中度","在庫評価額の上位集中度を返します（販売価格ベース）。",stockConcentration);
   itemTool("description_length_distribution","説明文長さ分布","商品説明文の文字数分布と短い商品を返します。",descriptionLengthDistribution);
@@ -2228,14 +2211,14 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
   orderTool("order_value_distribution","注文金額分布","注文金額の中央値・四分位・金額帯を返します（キャンセル除外）。",orderValueDistribution);
   orderTool("shipping_fee_analysis","送料分析","送料無料率・平均送料・売上に対する送料比率を返します（キャンセル除外）。",shippingFeeAnalysis);
   orderTool("order_item_count_distribution","注文点数分布","1注文あたり点数の分布とまとめ買い率を返します（キャンセル除外）。",orderItemCountDistribution);
-  // ---- v0.15.0 候補121〜130 ----
+  // ---- v0.0.15 候補121〜130 ----
   orderTool("order_status_breakdown","注文ステータス内訳","注文ステータス別の件数と構成比を返します。",orderStatusBreakdown);
   orderTool("cancellation_analysis","キャンセル分析","キャンセル率とキャンセル金額を返します。",cancellationAnalysis);
   itemTool("item_visibility_summary","公開状態サマリー","公開・非公開の件数と在庫との不整合を返します。",itemVisibilitySummary);
   itemTool("image_coverage","画像カバレッジ","画像なし商品と平均画像数を返します。",imageCoverage);
   itemTool("title_length_distribution","商品名長さ分布","商品名の文字数分布と短い商品名を返します。",titleLengthDistribution);
   itemTool("variation_coverage","種類カバレッジ","種類を持つ商品の割合と平均種類数を返します。",variationCoverage);
-  // ---- v0.16.0 候補131〜140 ----
+  // ---- v0.0.16 候補131〜140 ----
   itemTool("stock_level_distribution","在庫水準分布","商品ごとの在庫数を水準別に集計します。",stockLevelDistribution);
   itemTool("price_ending_analysis","価格末尾分析","価格の下2桁（00・99等）の分布を返します。",priceEndingAnalysis);
   orderTool("shipping_by_subtotal_band","小計帯別送料分析","商品小計の金額帯ごとに送料無料率と平均送料を返します（キャンセル除外）。",shippingBySubtotalBand);
@@ -2244,7 +2227,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
   itemTool("title_keyword_frequency","商品名キーワード頻度","商品名に含まれる語の頻度上位を返します。",titleKeywordFrequency);
 
 
-  // ---- v0.19.0 候補141〜148 実用・安全・導入 ----
+  // ---- v0.0.17 候補141〜148 実用・安全・導入 ----
   server.registerTool("export_catalog",{title:"商品カタログ書き出し",description:"商品とカテゴリをバックアップ・移行・棚卸し用に書き出します。注文・個人情報は含みません。format=csvは表計算向け（数式インジェクション対策済み）。読み取りのみ。必要なスコープ: items.read。",inputSchema:{format:z.enum(["json","csv"]).optional(),max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
     const max=args.max_items??500; const [items,categories]=await Promise.all([fetchItems(pinnedClient(),max),pinnedClient().get("/api/item_categories")]);
     const truncated=items.length>=max;
@@ -2281,7 +2264,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
   }catch(e){return err(e);}});
 
 
-  // ---- v0.19.0 候補156〜158 ----
+  // ---- v0.0.18 候補156〜158 ----
   server.registerTool("import_item_csv_drafts",{title:"商品CSVを下書き一括作成",description:"商品CSVを検証し、エラーがなければ最大20件を非公開の下書きとして作成します。検証エラーが1件でもあれば作成しません。confirm省略時は検証とプレビューだけ返します。BASE_MCP_ENABLE_WRITE=1が必要。必要なスコープ: items.create。",inputSchema:{csv:z.string().min(1).max(200000),confirm:z.boolean().optional(),...confirmProfileArg},annotations:writeAnn},async(args)=>{try{
     const v=validateItemCsv(args.csv);
     if(!v.ok) return ok({dry_run:true,created:0,validation:v,note:"検証エラーのため作成しませんでした。CSVを直してください。"});
@@ -2303,12 +2286,12 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     const r=await fetchOrders(pinnedClient(),from,to);
     const undispatched=r.orders.filter((o:any)=>["ordered","unpaid","unshippable","shipping"].includes(o.status)&&!o.delivery?.dispatched_at);
     const details:Record<string,any>={};
-    for(const o of undispatched.slice(0,args.max_details??20)){ try{ const d:any=await pinnedClient().get(`/api/orders/${encodeURIComponent(o.unique_key)}`); details[o.unique_key]=d.order??d; }catch{ /* 明細失敗は空で継続 */ } }
-    return ok(envelope({...pickingList(r.orders as any[],details),period:{from,to},truncated:r.truncated,details_fetched:Object.keys(details).length},{active_profile:pinnedProfile()}));
+    let detailsFailed=0; for(const o of undispatched.slice(0,args.max_details??20)){ try{ const d:any=await pinnedClient().get(`/api/orders/${encodeURIComponent(o.unique_key)}`); details[o.unique_key]=normalizeOrder(d.order??d); }catch{ detailsFailed++; } }
+    return ok(envelope({...pickingList(r.orders as any[],details),period:{from,to},truncated:r.truncated,details_fetched:Object.keys(details).length,details_failed:detailsFailed,undispatched_total:undispatched.length,details_truncated:undispatched.length>(args.max_details??20)},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
 
 
-  // ---- v0.19.0 候補165〜170 実用・安全・導入 ----
+  // ---- v0.0.19 候補165〜170 実用・安全・導入 ----
   const periodOrders=async(days:number)=>{const to=jstToday();const from=addDaysToDateString(to,-(days-1));return {...await fetchOrders(pinnedClient(),from,to),period:{from,to}};};
   server.registerTool("reorder_suggestions",{title:"発注候補（販売速度から推定）",description:"直近の販売速度と現在庫から、欠品が近い商品と発注候補数を推定します。発注はしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(180).optional(),lead_days:z.number().int().min(1).max(60).optional()},annotations:readOnly},async(args)=>{try{
     const days=args.days??30;const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(days)]);
@@ -2328,63 +2311,63 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
   }catch(e){return err(e);}});
   server.registerTool("item_health_check",{title:"商品ページ健康診断",description:"商品名・価格・説明文・商品コード・画像・公開中在庫0を点検し、直すべき商品をスコア順に返します。自動修正はしません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
     const items=await fetchItems(pinnedClient(),args.max_items??500);
-    return ok(envelope(itemHealthCheck(items as any[]),{active_profile:pinnedProfile()}));
+    return ok(envelope(itemHealthCheck(items as any[]),{active_profile:pinnedProfile(),items_scanned:items.length,items_scanned_max:args.max_items??500,items_truncated_possible:items.length>=(args.max_items??500)}));
   }catch(e){return err(e);}});
   server.registerTool("duplicate_variation_names",{title:"種類名の重複検出",description:"同じ商品内で種類（バリエーション）名が重複している商品を返します。自動修正はしません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
     const items=await fetchItems(pinnedClient(),args.max_items??500);
-    return ok(envelope(duplicateVariationNames(items as any[]),{active_profile:pinnedProfile()}));
+    return ok(envelope(duplicateVariationNames(items as any[]),{active_profile:pinnedProfile(),items_scanned:items.length,items_scanned_max:args.max_items??500,items_truncated_possible:items.length>=(args.max_items??500)}));
   }catch(e){return err(e);}});
 
-  // ---- v0.20.0 候補175〜180 実用・安全・導入 ----
+  // ---- v0.0.20 候補175〜180 実用・安全・導入 ----
   server.registerTool("stocktake_sheet",{title:"棚卸し表",description:"商品のシステム在庫を棚卸し表（CSV/JSON、実数記入欄付き）で返します。在庫は変更しません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{format:z.enum(["csv","json"]).optional(),only_visible:z.boolean().optional(),max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
     const items=await fetchItems(pinnedClient(),args.max_items??500);
-    return ok(envelope(stocktakeSheet(items as any[],args.format??"csv",args.only_visible??false),{active_profile:pinnedProfile()}));
+    return ok(envelope(stocktakeSheet(items as any[],args.format??"csv",args.only_visible??false),{active_profile:pinnedProfile(),items_scanned:items.length,items_scanned_max:args.max_items??500,items_truncated_possible:items.length>=(args.max_items??500)}));
   }catch(e){return err(e);}});
   server.registerTool("duplicate_identifiers",{title:"商品コード重複・欠落検出",description:"商品コード（identifier）の重複と欠落を返します。自動修正はしません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
     const items=await fetchItems(pinnedClient(),args.max_items??500);
-    return ok(envelope(duplicateIdentifiers(items as any[]),{active_profile:pinnedProfile()}));
+    return ok(envelope(duplicateIdentifiers(items as any[]),{active_profile:pinnedProfile(),items_scanned:items.length,items_scanned_max:args.max_items??500,items_truncated_possible:items.length>=(args.max_items??500)}));
   }catch(e){return err(e);}});
   server.registerTool("uncategorized_items",{title:"カテゴリ未設定商品",description:"カテゴリが付いていない商品を公開中優先で返します。自動分類はしません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
     const items=await fetchItems(pinnedClient(),args.max_items??500);
-    return ok(envelope(uncategorizedItems(items as any[]),{active_profile:pinnedProfile()}));
+    return ok(envelope(uncategorizedItems(items as any[]),{active_profile:pinnedProfile(),items_scanned:items.length,items_scanned_max:args.max_items??500,items_truncated_possible:items.length>=(args.max_items??500)}));
   }catch(e){return err(e);}});
   server.registerTool("price_outliers",{title:"価格の桁ミス疑い検出",description:"価格中央値から大きく外れた商品を返します（桁ミスの疑い）。自動修正はしません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{ratio_threshold:z.number().min(2).max(100).optional(),max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
     const items=await fetchItems(pinnedClient(),args.max_items??500);
-    return ok(envelope(priceOutliers(items as any[],args.ratio_threshold??5),{active_profile:pinnedProfile()}));
+    return ok(envelope(priceOutliers(items as any[],args.ratio_threshold??5),{active_profile:pinnedProfile(),items_scanned:items.length,items_scanned_max:args.max_items??500,items_truncated_possible:items.length>=(args.max_items??500)}));
   }catch(e){return err(e);}});
   server.registerTool("variation_stock_gaps",{title:"種類在庫の不整合検出",description:"商品在庫と種類在庫合計の不一致、公開中の種類在庫0を返します。自動修正はしません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
     const items=await fetchItems(pinnedClient(),args.max_items??500);
-    return ok(envelope(variationStockGaps(items as any[]),{active_profile:pinnedProfile()}));
+    return ok(envelope(variationStockGaps(items as any[]),{active_profile:pinnedProfile(),items_scanned:items.length,items_scanned_max:args.max_items??500,items_truncated_possible:items.length>=(args.max_items??500)}));
   }catch(e){return err(e);}});
   server.registerTool("safe_write_plan",{title:"安全な書き込み計画",description:"実行したい操作名の一覧から、危険度・必要な環境変数・confirm条件・事前プレビュー手順を返します。何も実行しません。",inputSchema:{operations:z.array(z.string().min(1).max(64)).min(1).max(20)},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}},async(args)=>{try{
     return ok(envelope(safeWritePlan(args.operations),{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
 
-  // ---- v0.21.0 候補185〜190 実用・安全・導入 ----
+  // ---- v0.0.21 候補185〜190 実用・安全・導入 ----
   const practicalItemTool=(n:string,t:string,d:string,f:(items:any[],a:any)=>any,extra:any={})=>server.registerTool(n,{title:t,description:d,inputSchema:{max_items:z.number().int().min(1).max(500).optional(),...extra},annotations:readOnly},async(args:any)=>{try{
     const items=await fetchItems(pinnedClient(),args.max_items??500);
-    return ok(envelope(f(items as any[],args),{active_profile:pinnedProfile()}));
+    const max=args.max_items??500; return ok(envelope(f(items as any[],args),{active_profile:pinnedProfile(),items_scanned:items.length,items_scanned_max:max,items_truncated_possible:items.length>=max}));
   }catch(e){return err(e);}});
   practicalItemTool("sold_out_visible_items","公開中・在庫0商品","公開中なのに在庫0の商品を返します。自動で非公開にはしません。読み取りのみ。必要なスコープ: items.read。",(i)=>soldOutVisibleItems(i));
   practicalItemTool("zero_price_items","価格0商品","価格0以下の商品を公開中優先で返します。自動で価格は付けません。読み取りのみ。必要なスコープ: items.read。",(i)=>zeroPriceItems(i));
   practicalItemTool("variation_price_spread","種類間価格差","種類間で価格差が大きい商品を返します。自動修正はしません。読み取りのみ。必要なスコープ: items.read。",(i,a)=>variationPriceSpread(i,a.ratio_threshold??3),{ratio_threshold:z.number().min(1.5).max(100).optional()});
   practicalItemTool("hidden_with_stock","非公開・在庫あり商品","在庫があるのに非公開の商品を在庫評価額順に返します。自動公開はしません。読み取りのみ。必要なスコープ: items.read。",(i)=>hiddenWithStock(i));
   server.registerTool("empty_categories",{title:"空カテゴリ検出",description:"取得範囲の商品に付いていないカテゴリを返します。自動削除はしません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
-    const [items,cats]:any=await Promise.all([fetchItems(pinnedClient(),args.max_items??500),pinnedClient().get("/api/categories")]);
-    return ok(envelope(emptyCategories(cats.categories??cats??[],items as any[]),{active_profile:pinnedProfile()}));
+    const [items,cats]:any=await Promise.all([fetchItems(pinnedClient(),args.max_items??500),pinnedClient().get("/api/item_categories")]);
+    const max=args.max_items??500; return ok(envelope(emptyCategories(cats.categories??cats??[],items as any[]),{active_profile:pinnedProfile(),items_scanned:items.length,items_scanned_max:max,items_truncated_possible:items.length>=max}));
   }catch(e){return err(e);}});
   server.registerTool("dispatch_checklist",{title:"発送チェックリスト",description:"未発送注文の作業チェックリストを個人情報なしで返します。発送処理は行いません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(1).max(365).optional()},annotations:readOnly},async(args)=>{try{
     const r=await periodOrders(args.days??30);
     return ok(envelope({...dispatchChecklist(r.orders as any[]),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
 
-  // ---- v0.23.0 候補195〜200 成果物・計画・シミュレーション ----
-  const orderDetails=async(orders:any[],max=20)=>{const details:Record<string,any>={};
-    for(const o of orders.slice(0,max)){try{const d:any=await pinnedClient().get(`/api/orders/${encodeURIComponent(o.unique_key)}`);details[o.unique_key]=d.order??d;}catch{}}
-    return details;};
+  // ---- v0.0.22 候補195〜200 成果物・計画・シミュレーション ----
+  const orderDetails=async(orders:any[],max=20)=>{const details:Record<string,any>={};let failed=0;
+    for(const o of orders.slice(0,max)){try{const d:any=await pinnedClient().get(`/api/orders/${encodeURIComponent(o.unique_key)}`);details[o.unique_key]=normalizeOrder(d.order??d);}catch{failed++;}}
+    return {details,details_stats:{eligible:orders.length,attempted:Math.min(orders.length,max),fetched:Object.keys(details).length,failed,details_truncated:orders.length>max}};};
   server.registerTool("packing_slips_masked",{title:"梱包明細（個人情報なし）",description:"未発送注文の梱包明細を印刷用テキストで生成します。氏名・住所・メールは含みません。発送処理は行いません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(1).max(365).optional()},annotations:readOnly},async(args)=>{try{
-    const r=await periodOrders(args.days??30);const details=await orderDetails(r.orders as any[]);
-    return ok(envelope({...packingSlipsMasked(r.orders as any[],details),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+    const r=await periodOrders(args.days??30);const {details,details_stats}=await orderDetails(r.orders as any[]);
+    return ok(envelope({...packingSlipsMasked(r.orders as any[],details),period:r.period,truncated:r.truncated,details_stats},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("sales_goal_gap",{title:"売上目標との差・必要ペース",description:"売上目標と期間内実績の差から、残り日数で必要な1日売上と注文件数を逆算します。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{target_yen:z.number().int().min(1),remaining_days:z.number().int().min(1).max(365),days:z.number().int().min(1).max(365).optional()},annotations:readOnly},async(args)=>{try{
     const r=await periodOrders(args.days??30);
@@ -2392,27 +2375,27 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
   }catch(e){return err(e);}});
   server.registerTool("price_change_simulator",{title:"価格変更シミュレーション",description:"価格変更率と需要弾力性の前提から売上影響を試算します。価格は変更しません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{percent:z.number().min(-50).max(50),elasticity:z.number().min(-5).max(0).optional(),days:z.number().int().min(7).max(365).optional()},annotations:readOnly},async(args)=>{try{
     const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??90)]);
-    const details=await orderDetails(r.orders as any[],50);
+    const {details,details_stats}=await orderDetails(r.orders as any[],50);
     const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
-    return ok(envelope({...priceChangeSimulator(items as any[],orders,args.percent,args.elasticity??-1),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+    return ok(envelope({...priceChangeSimulator(items as any[],orders,args.percent,args.elasticity??-1),period:r.period,truncated:r.truncated,details_stats},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("stock_allocation_plan",{title:"在庫割当計画",description:"未発送注文へ現在庫を古い注文順に割り当てる計画と不足を返します。在庫は変更しません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(1).max(365).optional()},annotations:readOnly},async(args)=>{try{
     const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??30)]);
-    const details=await orderDetails(r.orders as any[],50);
-    return ok(envelope({...stockAllocationPlan(items as any[],r.orders as any[],details),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+    const {details,details_stats}=await orderDetails(r.orders as any[],50);
+    return ok(envelope({...stockAllocationPlan(items as any[],r.orders as any[],details),period:r.period,truncated:r.truncated,details_stats},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   practicalItemTool("catalog_backup_manifest","カタログ完全性目録","商品ごとのSHA-256と全体ハッシュを生成し、書き出しの改変・欠落確認に使えます。復元はしません。読み取りのみ。必要なスコープ: items.read。",(i)=>catalogBackupManifest(i));
   practicalItemTool("item_copy_fix_preview","商品文整形プレビュー","商品名・説明の空白整形と誇大表現除去案をプレビューします。商品は更新しません。読み取りのみ。必要なスコープ: items.read。",(i)=>itemCopyFixPreview(i));
 
-  // ---- v0.23.0 候補205〜210 計画・予測 ----
+  // ---- v0.0.23 候補205〜210 計画・予測 ----
   server.registerTool("operations_calendar_plan",{title:"運営カレンダー案",description:"過去注文の曜日パターンから向こう7日の期待注文数・売上と重点作業案を返します。予定登録はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional()},annotations:readOnly},async(args)=>{try{
     const r=await periodOrders(args.days??90);
-    return ok(envelope({...operationsCalendarPlan(r.orders as any[],jstToday()),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+    return ok(envelope({...operationsCalendarPlan(r.orders as any[],jstToday(),args.days??90),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("bundle_candidate_plan",{title:"セット販売候補",description:"同時購入の共起からセット販売候補ペアを抽出します。セット作成はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional(),min_count:z.number().int().min(2).max(100).optional()},annotations:readOnly},async(args)=>{try{
-    const r=await periodOrders(args.days??90);const details=await orderDetails(r.orders as any[],50);
+    const r=await periodOrders(args.days??90);const {details,details_stats}=await orderDetails(r.orders as any[],50);
     const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
-    return ok(envelope({...bundleCandidatePlan(orders,args.min_count??2),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+    return ok(envelope({...bundleCandidatePlan(orders,args.min_count??2),period:r.period,truncated:r.truncated,details_stats},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("repeat_interval_plan",{title:"リピート間隔・案内時期目安",description:"ハッシュ化IDでリピート購入間隔を集計し次回案内の目安を返します。個人特定・自動送信はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(30).max(365).optional()},annotations:readOnly},async(args)=>{try{
     const r=await periodOrders(args.days??180);
@@ -2420,9 +2403,9 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
   }catch(e){return err(e);}});
   server.registerTool("markdown_clearance_plan",{title:"段階値下げ計画案",description:"滞留在庫へ段階値下げスケジュール案を作ります。価格は変更しません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional()},annotations:readOnly},async(args)=>{try{
     const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??90)]);
-    const details=await orderDetails(r.orders as any[],50);
+    const {details,details_stats}=await orderDetails(r.orders as any[],50);
     const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
-    return ok(envelope({...markdownClearancePlan(items as any[],orders,args.days??90),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+    return ok(envelope({...markdownClearancePlan(items as any[],orders,args.days??90),period:r.period,truncated:r.truncated,details_stats},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   practicalItemTool("launch_readiness_checklist","発売準備チェック","非公開商品の不足項目と準備率を返します。自動公開はしません。読み取りのみ。必要なスコープ: items.read。",(i)=>launchReadinessChecklist(i));
   server.registerTool("shipping_capacity_plan",{title:"発送完了見込み予測",description:"未発送量と1日の発送能力から完了見込み日を予測します。発送処理はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{capacity_per_day:z.number().int().min(1).max(10000),days:z.number().int().min(7).max(365).optional()},annotations:readOnly},async(args)=>{try{
@@ -2430,7 +2413,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     return ok(envelope({...shippingCapacityPlan(r.orders as any[],args.capacity_per_day,jstToday()),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
 
-  // ---- v0.25.0 候補215〜220 損益分岐・閾値・品揃え・回転・コホート・作業キュー ----
+  // ---- v0.0.24 候補215〜220 損益分岐・閾値・品揃え・回転・コホート・作業キュー ----
   server.registerTool("campaign_roi_plan",{title:"キャンペーン損益分岐",description:"キャンペーン費用と粗利率前提から必要追加注文数と必要売上増率を逆算します。自動実施はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{cost_yen:z.number().int().min(1),margin_percent:z.number().min(1).max(100).optional(),days:z.number().int().min(7).max(365).optional()},annotations:readOnly},async(args)=>{try{
     const r=await periodOrders(args.days??90);
     return ok(envelope({...campaignRoiPlan(r.orders as any[],args.cost_yen,args.margin_percent??30),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
@@ -2442,12 +2425,12 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
   practicalItemTool("assortment_gap_plan","品揃え空白（価格帯×カテゴリ）","カテゴリごとの空き価格帯を返します。商品作成はしません。読み取りのみ。必要なスコープ: items.read。",(i)=>assortmentGapPlan(i));
   server.registerTool("inventory_turnover_plan",{title:"在庫回転・余剰在庫額",description:"回転日数と目標回転日数に対する余剰在庫額を返します。自動削減はしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional(),target_days:z.number().int().min(7).max(365).optional()},annotations:readOnly},async(args)=>{try{
     const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??90)]);
-    const details=await orderDetails(r.orders as any[],50);
+    const {details,details_stats}=await orderDetails(r.orders as any[],50);
     const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
-    return ok(envelope({...inventoryTurnoverPlan(items as any[],orders,args.days??90,args.target_days??60),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+    return ok(envelope({...inventoryTurnoverPlan(items as any[],orders,args.days??90,args.target_days??60),period:r.period,truncated:r.truncated,details_stats},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
-  server.registerTool("cohort_retention_plan",{title:"コホート別リピート率",description:"初回購入月コホートごとのリピート率をハッシュIDのみで集計します。個人特定・自動送信はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(30).max(730).optional()},annotations:readOnly},async(args)=>{try{
-    const r=await periodOrders(Math.min(args.days??365,365));
+  server.registerTool("cohort_retention_plan",{title:"コホート別リピート率",description:"初回購入月コホートごとのリピート率をハッシュIDのみで集計します。個人特定・自動送信はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(30).max(365).optional()},annotations:readOnly},async(args)=>{try{
+    const r=await periodOrders(args.days??365);
     return ok(envelope({...cohortRetentionPlan(r.orders as any[]),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("work_queue_plan",{title:"優先作業キュー",description:"未発送・在庫僅少・在庫0公開・発売準備・画像欠落を優先順位付き作業キューに統合します。実行・外部登録はしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(1).max(365).optional()},annotations:readOnly},async(args)=>{try{
@@ -2455,12 +2438,12 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     return ok(envelope({...workQueuePlan(items as any[],r.orders as any[]),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
 
-  // ---- v0.25.0 候補225〜230 需要予測・価格階段・LTV・季節性・集中・SLA ----
+  // ---- v0.0.25 候補225〜230 需要予測・価格階段・LTV・季節性・集中・SLA ----
   server.registerTool("demand_forecast_plan",{title:"商品別需要予測",description:"販売速度の推移から向こうの需要と不足数を予測します。自動発注はしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional(),horizon_days:z.number().int().min(7).max(180).optional()},annotations:readOnly},async(args)=>{try{
     const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??90)]);
-    const details=await orderDetails(r.orders as any[],50);
+    const {details,details_stats}=await orderDetails(r.orders as any[],50);
     const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
-    return ok(envelope({...demandForecastPlan(items as any[],orders,args.days??90,args.horizon_days??30),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+    return ok(envelope({...demandForecastPlan(items as any[],orders,args.days??90,args.horizon_days??30),period:r.period,truncated:r.truncated,details_stats},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   practicalItemTool("price_ladder_plan","価格階段設計","既存価格分布から入門・主力・上位の価格階段案を返します。価格変更はしません。読み取りのみ。必要なスコープ: items.read。",(i)=>priceLadderPlan(i));
   server.registerTool("customer_ltv_plan",{title:"顧客LTV目安",description:"ハッシュID単位の累計購入額分布と上位集中度を返します。個人特定・自動送信はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(30).max(365).optional()},annotations:readOnly},async(args)=>{try{
@@ -2469,15 +2452,15 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
   }catch(e){return err(e);}});
   server.registerTool("seasonal_item_plan",{title:"商品別季節性",description:"商品別の月別販売からピーク月と集中度を返します。自動仕入れ・値下げはしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(30).max(365).optional()},annotations:readOnly},async(args)=>{try{
     const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??365)]);
-    const details=await orderDetails(r.orders as any[],50);
+    const {details,details_stats}=await orderDetails(r.orders as any[],50);
     const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
-    return ok(envelope({...seasonalItemPlan(items as any[],orders),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+    return ok(envelope({...seasonalItemPlan(items as any[],orders),period:r.period,truncated:r.truncated,details_stats},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("revenue_concentration_plan",{title:"売上集中度・上位依存",description:"商品別売上の上位集中度を返します。品揃え判断は人間が行います。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional()},annotations:readOnly},async(args)=>{try{
     const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??90)]);
-    const details=await orderDetails(r.orders as any[],50);
+    const {details,details_stats}=await orderDetails(r.orders as any[],50);
     const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
-    return ok(envelope({...revenueConcentrationPlan(items as any[],orders),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+    return ok(envelope({...revenueConcentrationPlan(items as any[],orders),period:r.period,truncated:r.truncated,details_stats},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("fulfillment_sla_plan",{title:"発送SLA実測",description:"注文から発送までの所要日数分布とSLA超過割合を返します。発送処理はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional(),sla_days:z.number().int().min(1).max(30).optional()},annotations:readOnly},async(args)=>{try{
     const r=await periodOrders(args.days??90);
@@ -2517,7 +2500,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     const items = await pinnedClient().get("/api/items", { limit: 100, offset: 0 });
     return resourceJson(uri.href, {
       resource: "base://items", active_profile: pinnedProfile(), mock_mode: mockMode,
-      items: compactValue(items),
+      items: compactValue(items), items_truncated_possible: Array.isArray(items) && items.length >= 100,
     });
   });
   server.registerResource("categories", "base://categories", {

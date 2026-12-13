@@ -65,6 +65,10 @@ const profileTs = read("src/tool-profiles.ts");
 for (const tool of tools) check(profileTs.includes(`"${tool}"`), `src/tool-profiles.ts にツール ${tool} のプロファイル割当がありません`);
 check(read("CHANGELOG.md").includes(`## ${version}`), `CHANGELOG.md に ${version} の節がありません`);
 
+check(!/catch\{\}/.test(serverTs), "src/server.ts に失敗を握り潰す catch{} があります（#263）");
+check(serverTs.includes("details_stats"), "src/server.ts に details_stats 開示がありません（#256）");
+// #253: fetchOrdersのtruncatedを捨てる呼び出しを禁止（途中集計の未開示防止）
+check(!/const \{ orders \} = await fetchOrders/.test(serverTs), "src/server.ts に truncated を捨てる fetchOrders 呼び出しがあります");
 if (errors.length > 0) {
   console.error(`docs整合性チェック失敗（${errors.length}件）:`);
   for (const e of errors) console.error(`- ${e}`);

@@ -18,22 +18,24 @@ const PERSONAL_KEYS = new Set([
   "address", "address2", "shipping_address", "billing_address",
   "first", "last", "first_kana", "last_kana",
   "customer_name", "buyer_name", "full_name", "name_kana", "recipient_name",
+  "name_first", "name_last", "first_name", "last_name", "email_address",
   "remark",
 ]);
 
 /** 個人文脈の配下でのみ伏せるキー（商品名等を誤って伏せないため）。 */
 const CONTEXT_KEYS = new Set([
   "name", "prefecture", "city", "town", "street", "country", "recipient",
+  "building", "room", "floor", "company", "kana", "address1", "address2",
 ]);
 
 /** 配下を個人文脈として扱うキー。 */
 const CONTEXT_ROOTS = new Set([
   "customer", "recipient", "buyer", "purchaser", "orderer",
-  "shipping", "billing", "delivery_address", "customer_address",
+  "shipping", "billing", "delivery_address", "customer_address", "delivery", "ship_to", "consignee",
 ]);
 
 function normalizeKey(key: string): string {
-  return key.trim().toLowerCase().replace(/-/g, "_");
+  return key.trim().replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().replace(/-/g, "_"); // #270 camelCase吸収
 }
 
 function maskScalar(key: string, v: string): string {
@@ -41,7 +43,8 @@ function maskScalar(key: string, v: string): string {
     case "mail_address":
     case "email":
     case "e_mail":
-    case "mail": {
+    case "mail":
+    case "email_address": {
       const at = v.indexOf("@");
       if (at <= 0) return "***";
       return `${v[0]}***@${v.slice(at + 1)}`;
@@ -66,6 +69,10 @@ function maskScalar(key: string, v: string): string {
     case "full_name":
     case "name_kana":
     case "recipient_name":
+    case "name_first":
+    case "name_last":
+    case "first_name":
+    case "last_name":
     case "recipient":
       return v.length > 0 ? `${v[0]}***` : "***";
     default:
@@ -81,13 +88,14 @@ function maskValue(key: string, v: unknown): unknown {
   return v;
 }
 
+const isPersonalKey=(nk:string)=>PERSONAL_KEYS.has(nk)||/(^|_)(mail_address|email|phone|tel|mobile)(_|$)/.test(nk)||nk.endsWith("_address")||nk.startsWith("address_line")||["shop_memo","memo","note","message","comment"].includes(nk);
 function maskInner(value: unknown, inPersonalContext: boolean): unknown {
   if (Array.isArray(value)) return value.map((v) => maskInner(v, inPersonalContext));
   if (value !== null && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       const nk = normalizeKey(k);
-      if (PERSONAL_KEYS.has(nk) || (inPersonalContext && CONTEXT_KEYS.has(nk))) {
+      if (isPersonalKey(nk) || (inPersonalContext && CONTEXT_KEYS.has(nk))) {
         out[k] = maskValue(nk, v);
       } else {
         out[k] = maskInner(v, inPersonalContext || CONTEXT_ROOTS.has(nk));
@@ -113,7 +121,7 @@ export function hideEmailFields<T>(value: T): T {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       const nk = normalizeKey(k);
-      out[k] = nk === "email" || nk === "mail_address" || nk === "e_mail" || nk === "mail"
+      out[k] = isPersonalKey(nk) && /(mail|email)/.test(nk) ? (v===null||v===undefined||v===""?v:"***") : nk === "email" || nk === "mail_address" || nk === "e_mail" || nk === "mail"
         ? (v === null || v === undefined || v === "" ? v : "***")
         : hideEmailFields(v);
     }

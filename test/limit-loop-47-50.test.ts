@@ -257,7 +257,7 @@ describe("#50 マルチショッププロファイル", () => {
     expect(parseShopProfiles({ BASE_MCP_SHOPS: "a,b" }).map((p) => p.tokenEnv))
       .toEqual(["BASE_MCP_TOKEN_A", "BASE_MCP_TOKEN_B"]);
     expect(() => parseShopProfiles({ BASE_MCP_PROFILES: "main" })).toThrow("形式が正しくありません");
-    expect(() => parseShopProfiles({ BASE_MCP_PROFILES: "a=X,a=Y" })).toThrow("重複");
+    expect(() => parseShopProfiles({ BASE_MCP_PROFILES: "a=BASE_MCP_TOKEN_X,a=BASE_MCP_TOKEN_Y" })).toThrow("重複");
   });
 
   it("一覧・切替（dry-run既定）と、書き込み時の confirm_profile 必須化が働く", async () => {

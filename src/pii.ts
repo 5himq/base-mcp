@@ -18,28 +18,29 @@ const PII_KEYS = new Set([
   "email", "e_mail", "mail", "phone", "phone_number", "mobile", "telephone",
   "postal_code", "zip", "prefecture", "city", "town", "street",
   "shipping_address", "billing_address", "recipient", "recipient_name",
+  "name_first", "name_last", "first_name", "last_name", "email_address",
 ]);
 
-const CONTEXT_KEYS = new Set(["name", "country"]);
+const CONTEXT_KEYS = new Set(["name", "country", "building", "room", "floor", "company", "kana"]);
 const CONTEXT_ROOTS = new Set([
   "customer", "recipient", "buyer", "purchaser", "orderer",
   "shipping", "billing", "delivery_address", "customer_address",
 ]);
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-const PHONE_RE = /\b0\d{1,4}-\d{1,4}-\d{3,4}\b|\b0[789]0\d{8}\b/g;
+const PHONE_RE = /(?<!\d)(?:\+81[-\s]?[1-9]\d{0,3}|0\d{1,4})[-\s]\d{1,4}[-\s]\d{3,4}(?!\d)|(?<!\d)0[789]0\d{8}(?!\d)|(?<!\d)0\d{9}(?!\d)/g; // #270 +81/空白/固定電話ハイフンなし
 const POSTAL_RE = /(?<!\d)\d{3}-\d{4}(?!\d)/g;
 
 /** 自由文中のPIIらしい文字列を伏せる。 */
 export function scrubPiiText(text: string): string {
-  return text
+  return text.normalize("NFKC") // #270 全角数字も対象に
     .replace(EMAIL_RE, "***@***")
     .replace(PHONE_RE, "***-****-****")
     .replace(POSTAL_RE, "***-****");
 }
 
 function normalizeKey(key: string): string {
-  return key.trim().toLowerCase().replace(/-/g, "_");
+  return key.trim().replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().replace(/-/g, "_");
 }
 
 function maskPiiValue(v: unknown): unknown {

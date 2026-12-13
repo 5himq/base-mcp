@@ -1,7 +1,7 @@
 # BASE API v2 全37エンドポイント対応表
 
 公式リファレンス（https://apiv2.thebase.com/docs/reference/）の全37件に対する本MCPの対応状況です。
-v0.6.0で全37件を実装しました。危険操作12件は既定で全て無効で、グループ別フラグ＋confirm＋対象ID一致確認が必須です（設計: design-dangerous-ops.md）。
+v0.0.6で全37件を実装しました。危険操作12件は既定で全て無効で、グループ別フラグ＋confirm＋対象ID一致確認が必須です（設計: design-dangerous-ops.md）。
 
 ## 実装済み（読み取り）
 - `GET /api/user` → `get_shop`
@@ -22,7 +22,7 @@ v0.6.0で全37件を実装しました。危険操作12件は既定で全て無�
 - `POST /api/item_categories` → `create_category`
 - `PUT /api/orders/{unique_key}/shop_memo` → `set_shop_memo`
 
-## 実装済み（安全な書き込み・v0.5.0追加）
+## 実装済み（安全な書き込み・v0.0.5追加）
 - `POST /api/items/{id}/variations` → `add_variation`
 - `POST /api/items/{id}/variations/{variation_id}` → `update_variation`
 - `PUT /api/items/{id}/variations` → `reorder_variations`
@@ -34,7 +34,7 @@ v0.6.0で全37件を実装しました。危険操作12件は既定で全て無�
 - `PUT /api/items/{id}/list_order` → `reorder_item`
 - `PUT /api/item_categories/{id}/list_order` → `reorder_category`
 
-## 実装済み（危険操作・v0.6.0追加、既定は全て無効）
+## 実装済み（危険操作・v0.0.6追加、既定は全て無効）
 実行には `BASE_MCP_ENABLE_WRITE=1` とグループ別フラグ、`confirm: true`、
 `confirm_target_id` への対象IDの正確な再入力が必要です。省略時は現在状態と
 影響のプレビューだけ返します。監査ログには時刻・ツール・対象IDのみ記録します。

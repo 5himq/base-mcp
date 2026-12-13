@@ -519,7 +519,11 @@ export function analyzeSeasonality(orders: OrderSummaryLike[]) {
     byWeekday[wd] ??= { sales: 0, orders: 0 }; byWeekday[wd].sales += o.amounts?.total ?? 0; byWeekday[wd].orders++;
   }
   const months = Object.keys(byMonth).sort();
-  const recent = months.slice(-3).map((m) => byMonth[m].sales);
+  const curMonth = jstDate(new Date().toISOString()).slice(0,7);
+  const filled: number[] = [];
+  if(months.length){ let [y,m]=months[0].split("-").map(Number); const [ey,em]=months[months.length-1].split("-").map(Number);
+    while(y<ey||(y===ey&&m<=em)){ const k=`${y}-${String(m).padStart(2,"0")}`; if(k!==curMonth) filled.push(byMonth[k]?.sales??0); m++; if(m>12){m=1;y++;} } }
+  const recent = filled.slice(-3);
   const estimate = recent.length ? Math.round(recent.reduce((a, b) => a + b, 0) / recent.length) : 0;
   return {
     by_month: byMonth, by_weekday: byWeekday,

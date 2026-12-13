@@ -1,4 +1,4 @@
-/** v0.21.0 候補185〜190: 実用性・安全性・導入容易性（全て読み取りのみ）。 */
+/** v0.0.21 候補185〜190: 実用性・安全性・導入容易性（全て読み取りのみ）。 */
 const num=(v:any)=>Number(v??0)||0;
 const name=(i:any)=>String(i?.name??i?.title??"");
 const brief=(i:any)=>({item_id:i.id,name:name(i),price:num(i.price),stock:num(i.stock),visible:i.visible??null,identifier:i.identifier??""});

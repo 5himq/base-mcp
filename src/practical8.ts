@@ -1,19 +1,21 @@
-/** v0.25.0 候補225〜230: 需要予測・価格階段・LTV・季節性・売上集中・発送SLA（読み取り/生成のみ、個人情報なし）。 */
+/** v0.0.25 候補225〜230: 需要予測・価格階段・LTV・季節性・売上集中・発送SLA（読み取り/生成のみ、個人情報なし）。 */
 const num=(v:any)=>Number(v??0)||0;
 const name=(i:any)=>String(i?.name??i?.title??"");
 const round2=(n:number)=>Math.round(n*100)/100;
 const validOrders=(orders:any[])=>orders.filter(o=>!o.cancelled&&String(o.status??"")!=="cancelled");
 const linesOf=(o:any)=>Array.isArray(o.items)?o.items:[];
 const orderTotal=(o:any)=>num(o.total??o.total_price??o.subtotal);
-const dateOf=(o:any)=>String(o.ordered_at??o.created_at??"").slice(0,10);
+const jstDateOf=(v:any)=>{const d=new Date(String(v??""));return isNaN(d.getTime())?"":new Date(d.getTime()+9*3600000).toISOString().slice(0,10);}; // #267
+const dateOf=(o:any)=>jstDateOf(o.ordered_at??o.created_at);
 
 /** 225: 直近と前半の販売速度から向こうhorizonDays日の商品別需要を予測する。 */
 export function demandForecastPlan(items:any[],orders:any[],days=90,horizonDays=30){
   const valid=validOrders(orders).filter(o=>dateOf(o));
-  const dates=valid.map(dateOf).sort(); const mid=dates[Math.floor(dates.length/2)]??"9999";
+  const dates=valid.map(dateOf).sort(); const last=jstDateOf(new Date().toISOString()); const lastOrder=dates[dates.length-1]??null;
+  const mid=new Date(Date.parse(last)-Math.floor(days/2)*86400000).toISOString().slice(0,10); // #267: 件数中央値でなく期間中点
   const recent=new Map<string,number>(),early=new Map<string,number>();
   for(const o of valid)for(const it of linesOf(o)){const k=String(it.item_id??it.id??"");if(!k)continue;
-    const q=Math.max(1,num(it.quantity??it.count??1)); const m=dateOf(o)>=mid?recent:early;
+    const q=(it.status==="cancelled"?0:Math.max(0,num(it.quantity??it.count??1))); const m=dateOf(o)>=mid?recent:early;
     m.set(k,(m.get(k)??0)+q);}
   const rows=items.filter(i=>num(i.price)>0).map(i=>{const k=String(i.id);
     const r=recent.get(k)??0,e=early.get(k)??0; const daily=(r*2+e)/Math.max(1,days*1.5);
@@ -24,7 +26,7 @@ export function demandForecastPlan(items:any[],orders:any[],days=90,horizonDays=
     .filter(r=>r.forecast_units_next_period>0||r.shortfall_units>0)
     .sort((a,b)=>b.shortfall_units-a.shortfall_units||b.forecast_units_next_period-a.forecast_units_next_period).slice(0,30);
   return {horizon_days:horizonDays,count:rows.length,items:rows,
-    note:"直近を重くした単純予測です。季節性・広告・在庫切れ期間は反映されません。自動発注は行いません。"};
+    last_order_date:lastOrder,note:"直近を重くした単純予測です。季節性・広告・在庫切れ期間は反映されません。自動発注は行いません。"};
 }
 
 /** 226: 既存価格の分布から入門・主力・上位の価格階段と各段の商品数を設計する。 */
@@ -62,7 +64,7 @@ export function seasonalItemPlan(items:any[],orders:any[]){
   const byItem=new Map<string,Map<string,number>>();
   for(const o of validOrders(orders)){const month=dateOf(o).slice(5,7);if(!/^\d{2}$/.test(month))continue;
     for(const it of linesOf(o)){const k=String(it.item_id??it.id??"");if(!k)continue;
-      const m=byItem.get(k)??new Map();m.set(month,(m.get(month)??0)+Math.max(1,num(it.quantity??it.count??1)));byItem.set(k,m);}}
+      const m=byItem.get(k)??new Map();m.set(month,(m.get(month)??0)+(it.status==="cancelled"?0:Math.max(0,num(it.quantity??it.count??1))));byItem.set(k,m);}}
   const nameById=new Map(items.map(i=>[String(i.id),name(i)]));
   const rows=[...byItem.entries()].map(([id,m])=>{const total=[...m.values()].reduce((a,b)=>a+b,0);
       const [peakMonth,peak]=[...m.entries()].sort((a,b)=>b[1]-a[1])[0]??["",0];
@@ -77,7 +79,7 @@ export function seasonalItemPlan(items:any[],orders:any[]){
 export function revenueConcentrationPlan(items:any[],orders:any[]){
   const sales=new Map<string,number>();
   for(const o of validOrders(orders))for(const it of linesOf(o)){const k=String(it.item_id??it.id??"");if(!k)continue;
-    sales.set(k,(sales.get(k)??0)+num(it.price)*Math.max(1,num(it.quantity??it.count??1)));}
+    sales.set(k,(sales.get(k)??0)+num(it.price)*(it.status==="cancelled"?0:Math.max(0,num(it.quantity??it.count??1))));}
   const nameById=new Map(items.map(i=>[String(i.id),name(i)]));
   const rows=[...sales.entries()].map(([id,s])=>({item_id:id,name:nameById.get(id)??"",sales_yen:s}))
     .sort((a,b)=>b.sales_yen-a.sales_yen);
@@ -93,7 +95,7 @@ export function revenueConcentrationPlan(items:any[],orders:any[]){
 export function fulfillmentSlaPlan(orders:any[],slaDays=3){
   const spans:number[]=[];
   for(const o of validOrders(orders)){const ordered=dateOf(o);
-    const shipped=String(o.dispatched_at??o.shipped_at??o.delivery_date??"").slice(0,10);
+    const shipped=jstDateOf(o.dispatched_at??o.shipped_at??o.delivery_date??o.delivery?.dispatched_at);
     if(!ordered||!/^\d{4}-\d{2}-\d{2}$/.test(shipped))continue;
     const diff=Math.round((Date.parse(shipped)-Date.parse(ordered))/86400000);
     if(diff>=0&&diff<=365)spans.push(diff);}

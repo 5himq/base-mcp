@@ -1,4 +1,4 @@
-/** v0.14.0 候補111〜120: 読み取り専用ローカル分析（純粋関数）。 */
+/** v0.0.14 候補111〜120: 読み取り専用ローカル分析（純粋関数）。 */
 import type { ItemFull } from "./insights2.js";
 export interface OrderLike{status:string;item_count?:number;amounts?:{total?:number;subtotal?:number;shipping_fee?:number}}
 const valid=(o:OrderLike[])=>o.filter(x=>x.status!=="cancelled");

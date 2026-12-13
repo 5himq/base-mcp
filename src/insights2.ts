@@ -1,4 +1,4 @@
-/** v0.13.0 候補101〜110: 読み取り専用のローカル分析（純粋関数）。 */
+/** v0.0.13 候補101〜110: 読み取り専用のローカル分析（純粋関数）。 */
 export interface ItemFull { id:number; name?:string; price?:number|null; stock?:number; visible?:boolean; detail?:string|null; description?:string|null; images?:unknown[]; img?:string|null; variations?:Array<{stock?:number}> }
 const norm=(s:string)=>s.toLowerCase().replace(/[\s　\-_・]/g,"");
 export function itemDataQuality(items:ItemFull[]){

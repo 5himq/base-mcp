@@ -1,4 +1,4 @@
-/** v0.19.0 候補165〜170: 実用性・安全性・導入容易性。 */
+/** v0.0.19 候補165〜170: 実用性・安全性・導入容易性。 */
 const num=(v:any)=>Number(v??0)||0;
 const name=(i:any)=>String(i?.name??i?.title??"");
 export function reorderSuggestions(items:any[],orders:any[],days=30,leadDays=7){

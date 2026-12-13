@@ -7,7 +7,7 @@
 - GitHubリポジトリは `5himq/base-mcp-jp`、Pagesは https://5himq.github.io/base-mcp-jp/
 - 名前は全部 `base-mcp-jp` に統一する（GitHubリポジトリ・Pages・npmパッケージ・bin・レジストリ名 `io.github.5himq/base-mcp-jp`）。
 - 表記は「BASE」のみ。カタカナ表記は使わない。
-- バージョンは package.json / server.json / src/server.ts で一致させる（現在 0.6.0）。
+- バージョンは package.json / server.json / src/server.ts で一致させる（現在 0.0.30）。版数は連番方式で、N番目の版を0.0.Nとし、次版は0.0.31。
 - 公開の順序は固定：名前統一 → npm公開 → 公式MCPレジストリ登録。レジストリ登録はnpm公開の後に行う。
 - GitHub Releaseは版ごとに毎回発行する。
 - 記事はHydrogen添削必須。添削を通していない記事は公開禁止。
@@ -54,7 +54,7 @@
 
 ## 6. 公式MCPレジストリ登録・確定手順（2026-12-13 npm公開完了後）
 
-- npm `base-mcp-jp` latest 0.10.0 公開済み。レジストリ未登録（registry API検索0件、2026-12-13確認）。
-- server.json（name `io.github.5himq/base-mcp-jp`、version 0.10.0、npm identifier `base-mcp-jp`）と package.json mcpName 一致確認済み。
+- npm `base-mcp-jp` latest 0.0.10 公開済み。レジストリ未登録（registry API検索0件、2026-12-13確認）。
+- server.json（name `io.github.5himq/base-mcp-jp`、version 0.0.10、npm identifier `base-mcp-jp`）と package.json mcpName 一致確認済み。
 - mcp-publisher CLIは未導入。公式リポジトリ modelcontextprotocol/registry の最新リリース（v1.8.26確認）からバイナリ取得可。
 - 手順: mcp-publisher導入 → `mcp-publisher login github`（GitHub認証はしま本人操作、namespace io.github.5himq/）→ リポジトリ直下で `mcp-publisher publish` → registry APIで掲載確認。

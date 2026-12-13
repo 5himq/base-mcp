@@ -285,7 +285,7 @@ describe("multi_shop_summary", () => {
   });
 });
 
-describe("v0.4.0 読み取り系API追加", () => {
+describe("v0.0.4 読み取り系API追加", () => {
   it("注文詳細はマスキングされる", async () => {
     const { data, text } = await callTool("get_order", { unique_key: "ORDER001" });
     expect(data.lines[0].title).toBe("アクリルスタンド");
@@ -299,7 +299,7 @@ describe("v0.4.0 読み取り系API追加", () => {
   });
 });
 
-describe("v0.4.0 安全な書き込み", () => {
+describe("v0.0.4 安全な書き込み", () => {
   it("update_stockはconfirmなしでdry-run、無効時はエラー、有効時は実行", async () => {
     expect((await callTool("update_stock", { item_id: 102, count: 40 })).data.dry_run).toBe(true);
     delete process.env.BASE_MCP_ENABLE_WRITE;
@@ -319,7 +319,7 @@ describe("v0.4.0 安全な書き込み", () => {
   });
 });
 
-describe("v0.4.0 分析・レポート", () => {
+describe("v0.0.4 分析・レポート", () => {
   it("売れ筋と死に筋候補を集計する", async () => {
     const { data } = await callTool("best_sellers", { max_order_details: 10 });
     expect(data.ranking[0]).toMatchObject({ item_id: 101, quantity: 2, sales: 3000 });
@@ -347,7 +347,7 @@ describe("v0.4.0 分析・レポート", () => {
   });
 });
 
-describe("v0.5.0 種類・画像・カテゴリ・一括", () => {
+describe("v0.0.5 種類・画像・カテゴリ・一括", () => {
   it("全てdry-run既定で、confirm時は無効ゲート、環境変数有効時は実行", async () => {
     const cases: Array<[string, Record<string, unknown>]> = [
       ["add_variation", { item_id: 101, name: "C柄" }],
@@ -394,7 +394,7 @@ describe("v0.5.0 種類・画像・カテゴリ・一括", () => {
   });
 });
 
-describe("危険操作12件（v0.6.0）", () => {
+describe("危険操作12件（v0.0.6）", () => {
   const dangerCalls: MockCall[] = [];
   const audit: Array<Record<string, unknown>> = [];
   let dmcp: Client;

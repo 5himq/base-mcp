@@ -27,19 +27,21 @@ export function parseCliArgs(argv: string[]): CliOptions {
     help: false, version: false, mock: false, readonly: false,
     maskPii: false, webhookReceiver: false, doctor: false, selfTest: false,
   };
+  const seenFlags=new Set<string>();
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const eq = arg.indexOf("=");
     const flag = eq >= 0 ? arg.slice(0, eq) : arg;
     const inlineValue = eq >= 0 ? arg.slice(eq + 1) : undefined;
     const takeValue = (): string => {
-      if (inlineValue !== undefined && inlineValue !== "") return inlineValue;
+      if (inlineValue !== undefined) { if(inlineValue==="") throw new Error(`${flag} には値が必要です（空値は不可）。`); return inlineValue; }
       const next = argv[++i];
       if (next === undefined || next.startsWith("--")) {
         throw new Error(`${flag} には値が必要です（例: ${flag}=<値>）。`);
       }
       return next;
     };
+    if((VALUE_FLAGS as readonly string[]).includes(flag)){if(seenFlags.has(flag))throw new Error(`${flag} が重複しています。`);seenFlags.add(flag);}
     switch (flag) {
       case "--help":
       case "-h":
@@ -65,7 +67,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         out.profile = takeValue();
         break;
       case "--webhook-port": {
-        const port = Number(takeValue());
+        const pv=takeValue(); if(!/^\d+$/.test(pv)) throw new Error("--webhook-port は整数で指定してください。"); const port = Number(pv);
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
           throw new Error("--webhook-port は 1〜65535 の整数で指定してください。");
         }
@@ -100,5 +102,6 @@ export function parseCliArgs(argv: string[]): CliOptions {
       throw new Error(`${flag} は値を取りません: ${arg}`);
     }
   }
+  if(out.webhookPort!==undefined&&!out.webhookReceiver) throw new Error("--webhook-port は --webhook-receiver と併用してください。");
   return out;
 }

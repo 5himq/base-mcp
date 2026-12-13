@@ -70,12 +70,14 @@ export class BaseClient {
   private lastRequestAt = 0;
   private queue: Promise<unknown> = Promise.resolve();
   private cache = new TtlCache<unknown>();
+  private cacheGeneration = 0;
+  private inflight = new Map<string,{gen:number;promise:Promise<unknown>}>(); // #255/#286: 書き込み前のGETへ相乗り・再キャッシュしない
   readonly metrics: Metrics = newMetrics();
   metricsSummary() { return { ...metricsSummary(this.metrics), cache: this.cache.stats() }; }
-  clearCache() { this.cache.clear(); }
+  clearCache() { this.cacheGeneration++; this.cache.clear(); }
 
   constructor(options: BaseClientOptions = {}) {
-    let token = options.token ?? process.env.BASE_ACCESS_TOKEN;
+    let token = (options.token ?? process.env.BASE_ACCESS_TOKEN)?.trim();
     if (!token && process.env.BASE_ACCESS_TOKEN_FILE) {
       try { token = readFileSync(process.env.BASE_ACCESS_TOKEN_FILE, "utf8").trim(); }
       catch { throw new Error("BASE_ACCESS_TOKEN_FILE のファイルを読み取れませんでした。パスと権限を確認してください（内容は表示しません）。"); }
@@ -88,7 +90,15 @@ export class BaseClient {
       );
     }
     this.token = token;
-    this.baseUrl = (options.baseUrl ?? process.env.BASE_API_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/$/, "");
+    const rawBase = (options.baseUrl ?? process.env.BASE_API_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+    if (options.baseUrl === undefined) { // #271 env経由の送信先固定（コード注入のモックは対象外、localhost例外）
+      let u: URL; try { u = new URL(rawBase); } catch { throw new Error("BASE_API_BASE_URL がURLとして不正です。"); }
+      const local = u.hostname === "localhost" || u.hostname === "127.0.0.1";
+      if (u.username||u.password||u.search||u.hash||(u.pathname!=="/"&&u.pathname!=="")) throw new Error("BASE_API_BASE_URL は origin のみ許可します（パス・クエリ・userinfo不可）。");
+      if (!local && (u.protocol !== "https:" || u.hostname !== "apiv2.thebase.com"))
+        throw new Error("BASE_API_BASE_URL は https://apiv2.thebase.com のみ許可します（トークンの誤送信防止。localhostはモック用に許可）。");
+    }
+    this.baseUrl = rawBase;
     this.fetchFn = options.fetchFn ?? fetch;
     this.minIntervalMs = options.minIntervalMs ?? 1100;
     this.maxRetries = options.maxRetries ?? 2;
@@ -104,37 +114,38 @@ export class BaseClient {
   /** GET リクエスト。クエリパラメータは undefined を除外する。 */
   async get<T>(path: string, query: Record<string, string | number | boolean | undefined> = {}): Promise<T> {
     const params = new URLSearchParams();
-    for (const [k, v] of Object.entries(query)) {
+    for (const [k, v] of Object.entries(query).sort(([a],[b])=>a.localeCompare(b))) {
       if (v !== undefined) params.set(k, String(v));
     }
     const qs = params.toString();
     const full = qs ? `${path}?${qs}` : path;
     const ttl = envDisabled(process.env.BASE_MCP_CACHE) ? 0 : cacheTtlForPath(path);
-    if (ttl > 0) { const hit = this.cache.get(full); if (hit !== undefined) return hit as T; }
-    const data = await this.request<T>("GET", full);
-    if (ttl > 0) this.cache.set(full, data, ttl);
-    return data;
+    if (ttl > 0) { const hit = this.cache.get(full); if (hit !== undefined) return structuredClone(hit) as T; const inflight=this.inflight.get(full); if(inflight && inflight.gen===this.cacheGeneration) return structuredClone(await inflight.promise) as T; }
+    const gen = this.cacheGeneration;
+    const req=this.request<T>("GET", full);
+    if(ttl>0)this.inflight.set(full,{gen,promise:req as Promise<unknown>});
+    try{ const data = await req;
+    if (ttl > 0 && gen === this.cacheGeneration) this.cache.set(full, structuredClone(data), ttl);
+    return data; } finally { if(this.inflight.get(full)?.promise===req) this.inflight.delete(full); }
   }
 
   /** POST リクエスト。 */
   async post<T>(path: string, body: unknown): Promise<T> {
-    this.cache.clear();
+    if (!path.startsWith("/api/orders/search")) this.clearCache(); // #272 読み取り専用検索で全消去しない
     return this.request<T>("POST", path, body);
   }
 
   /** PUT リクエスト（在庫設定・ショップメモ等の安全な書き込みに使う）。 */
   async put<T>(path: string, body?: unknown): Promise<T> {
-    this.cache.clear();
+    this.clearCache();
     return this.request<T>("PUT", path, body);
   }
 
   /** DELETE リクエスト。実行後（失敗・結果不明時も含む）にキャッシュを消去する（#92）。 */
   async delete<T>(path: string): Promise<T> {
-    try {
-      return await this.request<T>("DELETE", path);
-    } finally {
-      this.cache.clear();
-    }
+    this.clearCache(); // #272 削除中に古いキャッシュを返さない
+    try { return await this.request<T>("DELETE", path); }
+    finally { this.clearCache(); }
   }
 
   private request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -164,6 +175,8 @@ export class BaseClient {
             ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
           });
         } catch (e) {
+          this.metrics.errors++; // #288: 接続失敗・タイムアウトも試行単位でエラーに数える
+          this.metrics.total_ms += Date.now() - t0; // #262: 接続失敗・タイムアウトも平均応答に含める
           if (idempotent && attempt < this.maxRetries) {
             attempt++;
             this.metrics.retries++; await this.sleepFn(backoffMs(attempt));
@@ -181,11 +194,16 @@ export class BaseClient {
         if (!res.ok) this.metrics.errors++;
         if (res.ok) {
           if (res.status === 204) return undefined as T;
-          const text = await res.text();
+          let text: string;
+          try { text = await res.text(); } catch (e) { this.metrics.errors++; // #288 本文読み取り失敗
+            if (idempotent && attempt < this.maxRetries) { attempt++; this.metrics.retries++; await this.sleepFn(backoffMs(attempt)); continue; }
+            throw new BaseApiError(res.status, `BASE API 応答本文の読み取りに失敗しました。${idempotent?"時間をおいて再試行してください。":WRITE_UNKNOWN_NOTE}`, undefined, !idempotent);
+          }
           if (text.trim() === "") return undefined as T;
           try {
             return JSON.parse(text) as T;
           } catch {
+            this.metrics.errors++; // #288 非JSON応答
             // #87: 非JSON応答は成功として扱わずエラー化する。
             throw new BaseApiError(
               res.status,
@@ -208,7 +226,7 @@ export class BaseClient {
           // JSONでないエラー本文は無視する（本文をそのまま出さない）。
         }
 
-        const retryable = res.status === 429 || res.status >= 500;
+        const retryable = res.status === 429 || res.status === 408 || res.status >= 500;
         if (idempotent && retryable && attempt < this.maxRetries) {
           attempt++;
           this.metrics.retries++;
@@ -251,5 +269,5 @@ function errorMessageJa(status: number, detail?: string): string {
           : `BASE API エラー（${status}）。`;
     }
   })();
-  return detail ? `${base} 詳細: ${detail}` : base;
+  const safe=detail?.replace(/[\w.+-]+@[\w-]+\.[\w.]+/g,"***").replace(/\d[\d-]{8,}\d/g,"***").slice(0,200); return safe ? `${base} 詳細: ${safe}` : base;
 }

@@ -1,4 +1,4 @@
-/** v0.22.0 候補195〜200: 検出ではなく成果物・計画・シミュレーション（全て読み取り/生成のみ）。 */
+/** v0.0.22 候補195〜200: 検出ではなく成果物・計画・シミュレーション（全て読み取り/生成のみ）。 */
 import { createHash } from "node:crypto";
 const num=(v:any)=>Number(v??0)||0;
 const name=(i:any)=>String(i?.name??i?.title??"");
@@ -12,7 +12,7 @@ export function packingSlipsMasked(orders:any[],details:Record<string,any>={}){
     const key=String(o.unique_key??o.id??"");
     const d=details[key]??o;
     const lines=(Array.isArray(d.items)?d.items:[]).map((it:any)=>({
-      name:String(it.name??it.item_name??it.title??"商品"),quantity:Math.max(1,num(it.quantity??it.count??1)),
+      name:String(it.name??it.item_name??it.title??"商品"),quantity:(it.status==="cancelled"?0:Math.max(0,num(it.quantity??it.count??1))),
       variation:String(it.variation_name??it.variation??"")}));
     const text=[`梱包明細 注文キー: ${key}`,`注文日時: ${o.ordered_at??o.created_at??"-"}`,
       ...lines.map((l:any)=>`- ${l.name}${l.variation?`（${l.variation}）`:""} x ${l.quantity}`),
@@ -42,7 +42,7 @@ export function priceChangeSimulator(items:any[],orders:any[],percent:number,ela
   const sold=new Map<string,number>();
   for(const o of orders){ if(o.cancelled||String(o.status??"")==="cancelled")continue;
     for(const it of (Array.isArray(o.items)?o.items:[])){
-      const k=String(it.item_id??it.id??it.name??""); if(k) sold.set(k,(sold.get(k)??0)+Math.max(1,num(it.quantity??it.count??1))); } }
+      const k=String(it.item_id??it.id??it.name??""); if(k) sold.set(k,(sold.get(k)??0)+(it.status==="cancelled"?0:Math.max(0,num(it.quantity??it.count??1)))); } }
   const qtyFactor=Math.max(0,1+elasticity*(percent/100));
   const rows=items.filter(i=>num(i.price)>0).map(i=>{
     const q=sold.get(String(i.id))??sold.get(name(i))??0;
@@ -68,7 +68,7 @@ export function stockAllocationPlan(items:any[],orders:any[],details:Record<stri
   for(const o of rows.slice(0,50)){
     const key=String(o.unique_key??o.id??""); const d=details[key]??o;
     for(const it of (Array.isArray(d.items)?d.items:[])){
-      const id=String(it.item_id??it.id??""); const need=Math.max(1,num(it.quantity??it.count??1));
+      const id=String(it.item_id??it.id??""); const need=(it.status==="cancelled"?0:Math.max(0,num(it.quantity??it.count??1)));
       const have=stock.get(id)??0; const allocated=Math.min(have,need);
       stock.set(id,have-allocated);
       const row={order_key:key,item_id:id||null,name:names.get(id)??String(it.name??""),needed:need,allocated,shortage:need-allocated};

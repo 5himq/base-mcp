@@ -1,4 +1,4 @@
-/** v0.19.0 候補141〜148: 実用性・安全性・導入容易性（分析の水増しではない）。 */
+/** v0.0.17 候補141〜148: 実用性・安全性・導入容易性（分析の水増しではない）。 */
 import { envFlag } from "./env.js";
 
 export const KNOWN_ENV = [
@@ -63,7 +63,7 @@ export function buildClientConfig(client: ConfigClient, readonly = true) {
 
 const csvCell = (v: unknown) => {
   let s = v === null || v === undefined ? "" : String(v);
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; // CSV数式インジェクション防止
+  if (/^\s*[=+\-@]/.test(s)||/^[\t\r]/.test(s)) s = `'${s}`; // #268 先頭空白越しの数式化も防止
   return `"${s.replace(/"/g,'""')}"`;
 };
 export function catalogToCsv(items: any[]): string {
@@ -102,7 +102,13 @@ export function adjustedStock(current:number, expected:number, delta:number): nu
 
 export function parseProtectedItemIds(value:string|undefined): Set<number> {
   if (!value) return new Set();
-  return new Set(value.split(/[,\s]+/).map(s=>Number(s)).filter(n=>Number.isInteger(n)&&n>0));
+  const out=new Set<number>();
+  for(const s of value.split(/[,\s]+/).filter(Boolean)){
+    if(!/^\d+$/.test(s)||!Number.isSafeInteger(Number(s))||Number(s)<=0)
+      throw new Error(`保護ID設定に不正な値があります: "${s}"。正の整数をカンマ区切りで指定してください（保護漏れ防止のため実行しません）。`); // #271 fail-closed
+    out.add(Number(s));
+  }
+  return out;
 }
 export function parseWriteBudget(value:string|undefined): number|null {
   if (value === undefined || value.trim()==="") return null;
@@ -112,43 +118,51 @@ export function parseWriteBudget(value:string|undefined): number|null {
 
 /** 引用符・改行入りセルに対応する最小CSVパーサ。 */
 export function parseCsv(text:string): string[][] {
-  const rows:string[][]=[]; let row:string[]=[], cell="", quoted=false;
+  const rows:string[][]=[]; let row:string[]=[], cell="", quoted=false, cellStarted=false;
   for (let i=0;i<text.length;i++) {
     const c=text[i];
     if (quoted) {
       if (c==='"' && text[i+1]==='"') { cell+='"'; i++; }
       else if (c==='"') quoted=false;
       else cell+=c;
-    } else if (c==='"') quoted=true;
-    else if (c===",") { row.push(cell); cell=""; }
+    } else if (c==='"' && !cellStarted) { quoted=true; cellStarted=true; } // #268 セル途中の引用符は通常文字
+    else if (c===",") { row.push(cell); cell=""; cellStarted=false; }
     else if (c==="\n" || c==="\r") {
       if (c==="\r" && text[i+1]==="\n") i++;
-      row.push(cell); cell="";
+      row.push(cell); cell=""; cellStarted=false;
       if (row.some(x=>x.trim()!=="")) rows.push(row);
       row=[];
-    } else cell+=c;
+    } else { cell+=c; cellStarted=true; }
   }
+  if (quoted) throw new Error("CSVの引用符が閉じていません。"); // #268
   row.push(cell);
   if (row.some(x=>x.trim()!=="")) rows.push(row);
   return rows;
 }
 
 export function validateItemCsv(text:string) {
-  const rows = parseCsv(text.replace(/^\uFEFF/,""));
+  let rows:string[][];
+  try { rows = parseCsv(text.replace(/^\uFEFF/,"")); }
+  catch(e){ return {ok:false,total_rows:0,valid_rows:0,errors:[{row:1,message:(e as Error).message}],drafts:[]}; }
   if (!rows.length) return {ok:false,total_rows:0,valid_rows:0,errors:[{row:1,message:"CSVが空です"}],drafts:[]};
   const alias:Record<string,string>={name:"name","商品名":"name",price:"price","価格":"price",stock:"stock","在庫":"stock","在庫数":"stock",detail:"detail","説明":"detail","商品説明":"detail",identifier:"identifier","商品コード":"identifier"};
   const headers = rows[0].map(h=>alias[h.trim().toLowerCase()] ?? alias[h.trim()] ?? "");
   const errors:Array<{row:number;message:string}>=[];
   if (!headers.includes("name") || !headers.includes("price")) errors.push({row:1,message:"ヘッダーに name（商品名）と price（価格）が必要です"});
+  const dupHeader=headers.filter((h,i)=>h&&headers.indexOf(h)!==i);
+  if (dupHeader.length) errors.push({row:1,message:`ヘッダーが重複しています: ${[...new Set(dupHeader)].join(",")}`}); // #268
   const drafts:any[]=[]; const seenId=new Map<string,number>();
   for (let r=1;r<rows.length && r<=100;r++) {
     const o:any={}; headers.forEach((h,i)=>{ if(h) o[h]=(rows[r][i]??"").trim(); });
     const rowNo=r+1; let valid=true;
     if (!o.name) { errors.push({row:rowNo,message:"商品名が空です"}); valid=false; }
-    const price=Number(String(o.price??"").replace(/[,¥円\s]/g,""));
-    if (!Number.isInteger(price)||price<0||price>100_000_000) { errors.push({row:rowNo,message:"価格は0以上の整数（円）で指定してください"}); valid=false; }
-    const stock=o.stock===undefined||o.stock===""?0:Number(o.stock);
+    const priceRaw=String(o.price??"").replace(/[,¥円\s]/g,"");
+    const price=/^\d+$/.test(priceRaw)?Number(priceRaw):NaN; // #268 空欄/16進/指数を0円等に化けさせない
+    if (!Number.isInteger(price)||price<0||price>100_000_000) { errors.push({row:rowNo,message:"価格は0以上の整数（円）で指定してください（空欄不可）"}); valid=false; }
+    const stock=o.stock===undefined||o.stock===""?0:(/^\d+$/.test(String(o.stock))?Number(o.stock):NaN);
     if (!Number.isInteger(stock)||stock<0||stock>1_000_000) { errors.push({row:rowNo,message:"在庫は0以上の整数で指定してください"}); valid=false; }
+    if (o.name && o.name.length>255) { errors.push({row:rowNo,message:"商品名は255文字以内です"}); valid=false; }
+    if (o.identifier && o.identifier.length>255) { errors.push({row:rowNo,message:"商品コードは255文字以内です"}); valid=false; }
     if (o.identifier) {
       if (seenId.has(o.identifier)) { errors.push({row:rowNo,message:`商品コードが${seenId.get(o.identifier)}行目と重複しています`}); valid=false; }
       else seenId.set(o.identifier,rowNo);
@@ -160,7 +174,7 @@ export function validateItemCsv(text:string) {
     note:"検証のみで作成はしません。問題なければ bulk_create_item_drafts（最大20件・非公開固定）へ渡してください。"};
 }
 
-/** v0.19.0 候補153〜160 */
+/** v0.0.18 候補153〜160 */
 export function diffCatalog(current:any[], previous:any[]) {
   const key=(i:any)=> i.identifier ? `code:${i.identifier}` : `id:${i.id}`;
   const cur=new Map(current.map(i=>[key(i),i])), prev=new Map(previous.map(i=>[key(i),i]));
@@ -187,8 +201,11 @@ export function pickingList(orders:any[], details:Record<string,any>={}) {
     note:"個人情報（氏名・住所・メール）は含みません。明細が取れない注文はitemsが空です。"};
 }
 export function parseMaxResultChars(v:string|undefined):number|null{
-  if(v===undefined||v.trim()==="")return null; const n=Number(v);
-  return Number.isInteger(n)&&n>=1000&&n<=1000000?n:null;
+  if(v===undefined||v.trim()==="")return null;
+  if(!/^\d+$/.test(v.trim())) throw new Error("BASE_MCP_MAX_RESULT_CHARS は1000〜1000000の整数で指定してください（不正値を無制限に倒しません）。"); // #271
+  const n=Number(v.trim());
+  if(!(n>=1000&&n<=1000000)) throw new Error("BASE_MCP_MAX_RESULT_CHARS は1000〜1000000の整数で指定してください。");
+  return n;
 }
 export function capResultText(text:string,max:number|null):string{
   if(max===null||text.length<=max)return text;

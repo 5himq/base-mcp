@@ -1,4 +1,4 @@
-/** v0.23.0 候補205〜210: 計画・予測の成果物（全て読み取り/生成のみ、個人情報なし）。 */
+/** v0.0.23 候補205〜210: 計画・予測の成果物（全て読み取り/生成のみ、個人情報なし）。 */
 const num=(v:any)=>Number(v??0)||0;
 const name=(i:any)=>String(i?.name??i?.title??"");
 const round2=(n:number)=>Math.round(n*100)/100;
@@ -6,11 +6,11 @@ const validOrders=(orders:any[])=>orders.filter(o=>!o.cancelled&&String(o.status
 const linesOf=(o:any)=>Array.isArray(o.items)?o.items:[];
 
 /** 205: 注文の曜日パターンと未発送量から、向こう7日の運営カレンダー案を作る。 */
-export function operationsCalendarPlan(orders:any[],startDate:string){
+export function operationsCalendarPlan(orders:any[],startDate:string,periodDays=90){
   const valid=validOrders(orders); const byDow=new Array(7).fill(0); const cnt=new Array(7).fill(0);
   for(const o of valid){const d=new Date(String(o.ordered_at??o.created_at??""));if(isNaN(d.getTime()))continue;
-    const dow=(d.getUTCDay()+6)%7; byDow[dow]+=num(o.total??o.total_price); cnt[dow]++;}
-  const weeks=Math.max(1,Math.round(valid.length/Math.max(1,cnt.reduce((a,b)=>a+b,0)/7)));
+    const dow=(new Date(d.getTime()+9*3600000).getUTCDay()+6)%7; byDow[dow]+=num(o.total??o.total_price); cnt[dow]++;}
+  const weeks=Math.max(1,periodDays/7); // #266: 恒等式だった週数を実期間から
   const dowNames=["月","火","水","木","金","土","日"];
   const days:any[]=[]; const base=new Date(startDate+"T00:00:00Z");
   for(let k=0;k<7;k++){const d=new Date(base.getTime()+k*86400000);const dow=(d.getUTCDay()+6)%7;
@@ -57,7 +57,7 @@ export function repeatIntervalPlan(orders:any[]){
 export function markdownClearancePlan(items:any[],orders:any[],days=90){
   const sold=new Map<string,number>();
   for(const o of validOrders(orders))for(const it of linesOf(o)){
-    const k=String(it.item_id??it.id??""); if(k)sold.set(k,(sold.get(k)??0)+Math.max(1,num(it.quantity??it.count??1)));}
+    const k=String(it.item_id??it.id??""); if(k)sold.set(k,(sold.get(k)??0)+(it.status==="cancelled"?0:Math.max(0,num(it.quantity??it.count??1))));}
   const rows=items.filter(i=>num(i.stock)>0&&num(i.price)>0).map(i=>{
     const q=sold.get(String(i.id))??0; const value=num(i.price)*num(i.stock);
     const coverDays=q>0?Math.round(num(i.stock)/(q/days)):null;
@@ -91,7 +91,7 @@ export function launchReadinessChecklist(items:any[]){
 /** 210: 未発送量と1日の発送能力から、完了見込み日を予測する。 */
 export function shippingCapacityPlan(orders:any[],capacityPerDay:number,startDate:string){
   const pending=validOrders(orders).filter(o=>!o.dispatched);
-  const units=pending.reduce((s,o)=>s+Math.max(1,linesOf(o).reduce((a:number,it:any)=>a+Math.max(1,num(it.quantity??it.count??1)),0)),0);
+  const units=pending.reduce((s,o)=>s+Math.max(1,linesOf(o).reduce((a:number,it:any)=>a+(it.status==="cancelled"?0:Math.max(0,num(it.quantity??it.count??1))),0)),0);
   const cap=Math.max(1,capacityPerDay);
   const daysNeeded=pending.length?Math.ceil(pending.length/cap):0;
   const base=new Date(startDate+"T00:00:00Z");
