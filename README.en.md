@@ -11,7 +11,7 @@ An MCP (Model Context Protocol) server that lets AI assistants such as Claude De
 - **Write tools are opt-in and two-step**: every write requires `BASE_MCP_ENABLE_WRITE=1` plus `confirm: true`; otherwise it returns a dry-run preview only. Item creation is fixed to non-public drafts. Dangerous operations (deletion, visibility toggle, dispatch, cancellation, personal-data updates) are disabled by default and require a per-group flag plus `confirm: true` plus exact target-ID re-entry (`confirm_target_id`), with an audit log containing target IDs only.
 - **Local analytics the API does not provide**: sales summaries, best sellers / dead stock, category and campaign reports, seasonality, repeat-customer insights (hashed IDs only), and Slack/Discord notifications.
 
-## Tools (v0.6.0, 54 tools + 8 prompts)
+## Tools (v0.8.0, 61 tools + 8 prompts)
 
 - Read: `get_shop`, `list_items`, `get_item`, `list_categories`, `search_orders`, `get_order`, `list_item_images`, `list_item_variations`, `get_category`, `list_delivery_companies`
 - Analytics: `sales_summary`, `low_stock_items`, `shop_insights`, `best_sellers`, `category_insights`, `campaign_report`, `seasonal_forecast`, `sales_report`, `customer_insights`, `multi_shop_summary`, `suggest_item_copy`, `suggest_price`, `competitor_price_check`

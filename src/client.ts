@@ -64,6 +64,11 @@ export class BaseClient {
     this.sleepFn = options.sleepFn ?? sleep;
   }
 
+  /** トークンが渡っているかだけを返す（セットアップ診断用。値は決して返さない）。 */
+  hasToken(): boolean {
+    return this.token.trim().length > 0;
+  }
+
   /** GET リクエスト。クエリパラメータは undefined を除外する。 */
   async get<T>(path: string, query: Record<string, string | number | boolean | undefined> = {}): Promise<T> {
     const params = new URLSearchParams();

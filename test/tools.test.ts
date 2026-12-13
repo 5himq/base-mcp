@@ -42,11 +42,13 @@ describe("ツール一覧", () => {
         "create_upload_url", "reorder_category", "reorder_item", "reorder_item_images", "reorder_variations",
         "update_category", "update_variation", "delete_item", "set_item_visibility", "delete_category", "delete_variation",
         "delete_item_image", "remove_item_from_category", "dispatch_order", "cancel_order", "update_order_amounts",
-        "update_order_customer_email", "update_order_shipping_address", "update_order_delivery_datetime"].sort(),
+        "update_order_customer_email", "update_order_shipping_address", "update_order_delivery_datetime",
+        "setup_diagnosis", "dormant_customers", "draft_sns_post", "bulk_add_item_images",
+        "list_shop_profiles", "switch_shop_profile"].sort(),
     );
     for (const t of tools) {
       expect(t.description).toMatch(/[ぁ-んァ-ヶ一-龠]/);
-      if (!["notify_low_stock", "notify_undispatched", "notify_daily_sales", "create_item_draft", "update_stock", "update_item", "create_category", "set_shop_memo", "add_item_image", "add_item_to_category", "add_variation", "bulk_create_item_drafts", "bulk_update_stock", "create_upload_url", "reorder_category", "reorder_item", "reorder_item_images", "reorder_variations", "update_category", "update_variation", "delete_item", "set_item_visibility", "delete_category", "delete_variation", "delete_item_image", "remove_item_from_category", "dispatch_order", "cancel_order", "update_order_amounts", "update_order_customer_email", "update_order_shipping_address", "update_order_delivery_datetime"].includes(t.name)) expect(t.annotations?.readOnlyHint).toBe(true);
+      if (!["notify_low_stock", "notify_undispatched", "notify_daily_sales", "create_item_draft", "update_stock", "update_item", "create_category", "set_shop_memo", "add_item_image", "add_item_to_category", "add_variation", "bulk_create_item_drafts", "bulk_update_stock", "create_upload_url", "reorder_category", "reorder_item", "reorder_item_images", "reorder_variations", "update_category", "update_variation", "delete_item", "set_item_visibility", "delete_category", "delete_variation", "delete_item_image", "remove_item_from_category", "dispatch_order", "cancel_order", "update_order_amounts", "update_order_customer_email", "update_order_shipping_address", "update_order_delivery_datetime", "bulk_add_item_images", "switch_shop_profile"].includes(t.name)) expect(t.annotations?.readOnlyHint).toBe(true);
     }
   });
 });
@@ -562,5 +564,199 @@ describe("危険操作12件（v0.6.0）", () => {
       expect(auditText).not.toContain(secret);
     }
     setEnv([]);
+  });
+});
+
+describe("setup_diagnosis（#1 認証導入障壁）", () => {
+  it("接続成功時はuser.read確認済みとし、トークン値・個人情報を一切返さない", async () => {
+    process.env.BASE_ACCESS_TOKEN = "test-token-not-a-real-secret";
+    const before = calls.filter((c) => c.url.endsWith("/api/user")).length;
+    const { data, text } = await callTool("setup_diagnosis", { intended_scopes: ["user.read", "items.read", "orders.read"] });
+    delete process.env.BASE_ACCESS_TOKEN;
+    expect(data.ready_for_read).toBe(true);
+    expect(data.token).toEqual({ present_in_client: true, env_present: true, value_disclosed: false });
+    expect(data.connection).toMatchObject({ checked: true, ok: true, category: "ok", scopes_confirmed: ["user.read"] });
+    expect(data.connection.scopes_not_verified).toEqual(["items.read", "orders.read"]);
+    // 接続確認は読み取りAPI 1件だけ
+    expect(calls.filter((c) => c.url.endsWith("/api/user")).length).toBe(before + 1);
+    expect(text).not.toContain("test-token-not-a-real-secret");
+    expect(text).not.toContain("owner@example.jp");
+    expect(text).not.toContain("テストショップ");
+  });
+
+  it("check_connection=falseではAPIを呼ばず未確認と明示する", async () => {
+    const before = calls.length;
+    const { data } = await callTool("setup_diagnosis", { check_connection: false });
+    expect(data.connection).toMatchObject({ checked: false, ok: null, category: "not_checked" });
+    expect(calls.length).toBe(before);
+  });
+
+  it("書き込み・危険操作の有効化状態を警告として出す", async () => {
+    process.env.BASE_MCP_ENABLE_WRITE = "1";
+    process.env.BASE_MCP_ENABLE_DELETE = "1";
+    const { data } = await callTool("setup_diagnosis", { check_connection: false });
+    delete process.env.BASE_MCP_ENABLE_WRITE;
+    delete process.env.BASE_MCP_ENABLE_DELETE;
+    expect(data.configuration.write_enabled).toBe(true);
+    expect(data.configuration.danger_groups_enabled).toEqual(["delete"]);
+    expect(data.findings.map((f: { code: string }) => f.code)).toContain("write_enabled");
+    expect(data.findings.map((f: { code: string }) => f.code)).toContain("danger_groups_enabled");
+  });
+
+  async function diagnosisWithStatus(status: number) {
+    const failingFetch = (async () =>
+      new Response(JSON.stringify({ type: "/errors/x", title: "Error", detail: "secret-detail" }), {
+        status, headers: { "Content-Type": "application/json" },
+      })) as typeof fetch;
+    const baseClient = new BaseClient({
+      token: "another-test-token", baseUrl: "https://mock.invalid",
+      fetchFn: failingFetch, minIntervalMs: 0, maxRetries: 0, sleepFn: async () => {},
+    });
+    const server = createServer(baseClient);
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    const c = new Client({ name: "diag-test", version: "0.0.0" });
+    await c.connect(ct);
+    const res = await c.callTool({ name: "setup_diagnosis", arguments: {} });
+    const text = (res.content as Array<{ type: string; text: string }>)[0].text;
+    return { isError: res.isError ?? false, text, data: JSON.parse(text) };
+  }
+
+  it("401は認証失敗として分類し、次の一手を示す（エラー原文・トークンは出さない）", async () => {
+    const { isError, data, text } = await diagnosisWithStatus(401);
+    expect(isError).toBe(false);
+    expect(data.ready_for_read).toBe(false);
+    expect(data.connection).toMatchObject({ ok: false, status: 401, category: "unauthorized" });
+    expect(data.next_steps.join(" ")).toContain("BASE_ACCESS_TOKEN");
+    expect(text).not.toContain("another-test-token");
+    expect(text).not.toContain("secret-detail");
+  });
+
+  it("403はスコープ不足の可能性として分類する", async () => {
+    const { data } = await diagnosisWithStatus(403);
+    expect(data.connection.category).toBe("forbidden_scope_possible");
+    expect(data.findings.find((f: { code: string }) => f.code === "forbidden_scope_possible").message).toContain("user.read");
+    expect(data.next_steps.join(" ")).toContain("発行後に変更できません");
+  });
+});
+
+describe("dormant_customers（#18 休眠顧客抽出）", () => {
+  it("閾値日数で抽出し、ハッシュ化IDのみ返す（キャンセル除外）", async () => {
+    // 最終購入: taro=2026-12-11(JST) / hanako=2026-12-10(JST)。基準日2027-06-01で両者とも90日以上。
+    const { data, text } = await callTool("dormant_customers", { threshold_days: 90, as_of_date: "2027-06-01" });
+    expect(data.dormant_count).toBe(2);
+    expect(data.unique_customers).toBe(2);
+    expect(data.customers[0].days_since_last_order).toBeGreaterThan(data.customers[1].days_since_last_order);
+    expect(data.customers.every((c: { customer_hash: string }) => /^[0-9a-f]{12}$/.test(c.customer_hash))).toBe(true);
+    expect(text).not.toContain("@example");
+    expect(text).not.toContain("山田");
+    expect(data.note).toContain("ordered_from_date");
+  });
+
+  it("閾値が大きいと対象なし、min_ordersでリピーターに絞れる", async () => {
+    const none = await callTool("dormant_customers", { threshold_days: 3650, as_of_date: "2027-06-01" });
+    expect(none.data.dormant_count).toBe(0);
+    const repeatOnly = await callTool("dormant_customers", { threshold_days: 1, as_of_date: "2027-06-01", min_orders: 2 });
+    expect(repeatOnly.data.dormant_count).toBe(0); // モックは全員1回購入
+  });
+});
+
+describe("draft_sns_post（#34 SNS告知文案）", () => {
+  it("見出し・本文・ハッシュタグを事実だけから作り、投稿しない旨を明記する", async () => {
+    const { data } = await callTool("draft_sns_post", {
+      name: "アクリルスタンド", announcement_type: "new", features: ["高さ10cm", "両面印刷"],
+      price: 1500, tax_included: true, url: "https://testshop.base.shop/items/101",
+      keywords: ["推し活", "アクリルスタンド"], tone: "creator",
+    });
+    expect(data.headline_candidates.length).toBe(3);
+    expect(data.body_drafts).toHaveLength(2);
+    expect(data.body_drafts[0].text).toContain("高さ10cm");
+    expect(data.body_drafts[0].text).toContain("1,500円（税込）");
+    expect(data.body_drafts[0].character_count).toBe([...data.body_drafts[0].text].length);
+    expect(data.hashtag_candidates).toContain("#推し活");
+    expect(data.note).toContain("投稿自体はしません");
+  });
+
+  it("割引率は両価格がそろい実際に安い場合のみ計算し、虚偽割引を作らない", async () => {
+    const sale = await callTool("draft_sns_post", {
+      name: "同人誌", announcement_type: "sale", original_price: 1000, sale_price: 800, period_text: "12月20日〜12月25日",
+    });
+    expect(sale.data.body_drafts[0].text).toContain("20%OFF");
+    const fake = await callTool("draft_sns_post", {
+      name: "同人誌", announcement_type: "sale", original_price: 800, sale_price: 1000,
+    });
+    expect(fake.data.body_drafts[0].text).not.toContain("OFF");
+    expect(fake.data.cautions.join(" ")).toContain("割引表現は文案に入れませんでした");
+    const noPair = await callTool("draft_sns_post", { name: "同人誌", announcement_type: "sale", price: 800 });
+    expect(noPair.data.body_drafts[0].text).not.toContain("OFF");
+    expect(noPair.data.missing_facts.join(" ")).toContain("割引前価格");
+  });
+
+  it("誇大表現は入力にあっても文案に採用せず注意書きに出す", async () => {
+    const { data } = await callTool("draft_sns_post", {
+      name: "グッズ", features: ["絶対に売り切れる大人気アイテム", "素材はアクリル"],
+    });
+    const bodies = data.body_drafts.map((d: { text: string }) => d.text).join("\n");
+    expect(bodies).not.toContain("絶対");
+    expect(bodies).not.toContain("大人気");
+    expect(bodies).toContain("素材はアクリル");
+    expect(data.cautions.join(" ")).toContain("採用しませんでした");
+  });
+
+  it("item_id指定で読み取り、非公開商品は注意書きに出す", async () => {
+    const { data } = await callTool("draft_sns_post", { item_id: 103 });
+    expect(data.headline_candidates[0]).toContain("旧グッズ（非公開）");
+    expect(data.cautions.join(" ")).toContain("現在非公開です");
+  });
+});
+
+describe("bulk_add_item_images（#35 画像一括ワークフロー）", () => {
+  it("dry-run既定でAPIを呼ばず、ファイル送信は利用者側と明記する", async () => {
+    const before = calls.filter((c) => c.method === "POST" && (c.url.endsWith("/api/files") || c.url.includes("/images"))).length;
+    const { data } = await callTool("bulk_add_item_images", { item_id: 101, content_types: ["image/png", "image/jpeg"] });
+    expect(data.dry_run).toBe(true);
+    expect(data.stage).toBe("issue_upload_urls");
+    expect(data.count).toBe(2);
+    expect(data.workflow.join(" ")).toContain("ファイル送信は利用者側");
+    expect(calls.filter((c) => c.method === "POST" && (c.url.endsWith("/api/files") || c.url.includes("/images"))).length).toBe(before);
+  });
+
+  it("書き込み無効時はconfirmでも実行しない", async () => {
+    delete process.env.BASE_MCP_ENABLE_WRITE;
+    const { isError, text } = await callTool("bulk_add_item_images", {
+      item_id: 101, content_types: ["image/png"], confirm: true,
+    });
+    expect(isError).toBe(true);
+    expect(text).toContain("BASE_MCP_ENABLE_WRITE");
+  });
+
+  it("発行→追加の2段階を実行でき、部分成功を正直に報告する", async () => {
+    process.env.BASE_MCP_ENABLE_WRITE = "1";
+    const issued = await callTool("bulk_add_item_images", {
+      item_id: 101, stage: "issue_upload_urls", content_types: ["image/png", "image/png"], confirm: true,
+    });
+    expect(issued.data.succeeded).toBe(2);
+    expect(issued.data.failed).toBe(0);
+    const fileIds = issued.data.results.map((r: { result: { file_id: string } }) => r.result.file_id);
+    expect(new Set(fileIds).size).toBe(2);
+    expect(issued.data.note).toContain("ファイル送信（利用者側）");
+
+    const added = await callTool("bulk_add_item_images", {
+      item_id: 101, stage: "add_uploaded_images", file_ids: [fileIds[0], "file-fail"], confirm: true,
+    });
+    delete process.env.BASE_MCP_ENABLE_WRITE;
+    expect(added.data.succeeded).toBe(1);
+    expect(added.data.failed).toBe(1);
+    expect(added.data.partial_success).toBe(true);
+    expect(added.data.results[1].ok).toBe(false);
+    expect(added.data.note).toContain("巻き戻していません");
+  });
+
+  it("段階に合わない入力と重複file_idを拒否する", async () => {
+    expect((await callTool("bulk_add_item_images", { item_id: 101, stage: "add_uploaded_images" })).isError).toBe(true);
+    expect((await callTool("bulk_add_item_images", { item_id: 101, stage: "issue_upload_urls" })).isError).toBe(true);
+    expect((await callTool("bulk_add_item_images", {
+      item_id: 101, stage: "add_uploaded_images", file_ids: ["file-abc", "file-abc"],
+    })).isError).toBe(true);
   });
 });

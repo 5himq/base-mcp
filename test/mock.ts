@@ -149,6 +149,7 @@ export interface MockCall {
 
 /** URLパスに応じてモックレスポンスを返す fetch。呼び出し履歴を記録する。 */
 export function createMockFetch(calls: MockCall[] = []): typeof fetch {
+  let fileSeq = 0;
   return (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";
@@ -178,7 +179,8 @@ export function createMockFetch(calls: MockCall[] = []): typeof fetch {
       return json(items.slice(offset, offset + limit));
     }
     if (path === "/api/files" && method === "POST") {
-      return json({ file_id: "file-abc", file_expires_at: "2026-12-13T00:00:00Z", upload_url: "https://upload.example.invalid/", upload_fields: { key: "k" }, upload_expires_at: "2026-12-13T00:00:00Z", max_bytes: 10485760 });
+      fileSeq++;
+      return json({ file_id: fileSeq === 1 ? "file-abc" : `file-abc-${fileSeq}`, file_expires_at: "2026-12-13T00:00:00Z", upload_url: "https://upload.example.invalid/", upload_fields: { key: "k" }, upload_expires_at: "2026-12-13T00:00:00Z", max_bytes: 10485760 });
     }
     const varEdit = path.match(/^\/api\/items\/(\d+)\/variations\/(\d+)$/);
     if (varEdit && method === "POST") return json({ variation_id: Number(varEdit[2]) });
@@ -192,7 +194,12 @@ export function createMockFetch(calls: MockCall[] = []): typeof fetch {
     }
     const subMatch = path.match(/^\/api\/items\/(\d+)\/(images|variations)$/);
     if (subMatch && method === "POST" && subMatch[2] === "variations") return json({ variation_id: 1003 }, 201);
-    if (subMatch && method === "POST" && subMatch[2] === "images") return json({ id: 501, url: "https://example.invalid/a.png", scaled_url: "https://example.invalid/a640.png", square_url: "https://example.invalid/a900.png" }, 201);
+    if (subMatch && method === "POST" && subMatch[2] === "images") {
+      const body = (init?.body ? JSON.parse(String(init.body)) : {}) as Record<string, unknown>;
+      // 部分成功テスト用: file-fail は未送信ファイルとして400を返す。
+      if (body.file_id === "file-fail") return json({ type: "/errors/bad-request", title: "Bad Request", detail: "file not uploaded" }, 400);
+      return json({ id: 501, url: "https://example.invalid/a.png", scaled_url: "https://example.invalid/a640.png", square_url: "https://example.invalid/a900.png" }, 201);
+    }
     if (subMatch && method === "PUT") {
       const body = (init?.body ? JSON.parse(String(init.body)) : {}) as Record<string, unknown>;
       if (subMatch[2] === "images") return json({ images: ((body.image_ids as number[]) ?? []).map((id) => ({ id, url: "https://example.invalid/a.png", scaled_url: "https://example.invalid/a640.png", square_url: "https://example.invalid/a900.png" })) });

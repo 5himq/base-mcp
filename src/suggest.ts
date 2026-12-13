@@ -141,3 +141,195 @@ input.desiredPrice!== undefined? marginAt(input.desiredPrice, input.cost, shippi
 note: "手数料率は入力値で計算しています。BASEの現行手数料・決済手数料は公式情報で確認し、fee_rate_percentに反映してください。競合価格は参考値で、値付けの最終判断はショップ側で行ってください。",
 };
 }
+
+export type SnsAnnouncementType = "new" | "restock" | "event" | "sale" | "info";
+
+export interface SnsPostInput {
+name: string;
+announcementType?: SnsAnnouncementType;
+features?: string[];
+price?: number;
+/** 割引前の価格。salePrice（または price）と両方そろい、実際に安い場合だけ割引率を計算する。 */
+originalPrice?: number;
+salePrice?: number;
+taxIncluded?: boolean;
+/** 在庫数（入力時点の事実）。指定時のみ「在庫○点」と書く。希少性の煽りはしない。 */
+stock?: number;
+/** 期間・日時などの事実テキスト（例: 12月20日〜12月25日）。入力された場合のみ使う。 */
+periodText?: string;
+eventName?: string;
+url?: string;
+category?: string;
+keywords?: string[];
+tone?: "polite" | "casual" | "creator";
+/** 既存商品が非公開の場合に true。告知前の公開状態確認を注意書きに入れる。 */
+itemHidden?: boolean;
+}
+
+export interface SnsPostDraft {
+headline_candidates: string[];
+body_drafts: Array<{ label: string; text: string; character_count: number}>;
+hashtag_candidates: string[];
+/** 文案に実際に使った入力事実。 */
+facts_used: string[];
+/** 入力がなく文案に入れなかった項目（推測で埋めていない）。 */
+missing_facts: string[];
+cautions: string[];
+note: string;
+}
+
+/**
+* 根拠を確認できない誇大表現。入力に含まれていても文案には採用せず、
+* 注意書きで知らせる（虚偽・誇大な告知を作らないため）。
+*/
+const UNVERIFIED_CLAIMS = [
+"絶対", "必ず", "No.1", "No1", "ナンバーワン", "史上", "最強", "最高", "最安",
+"激安", "破格", "大特価", "完売必至", "売り切れ必至", "今だけ", "限定価格",
+"業界初", "日本一", "世界一", "大人気", "爆売れ",
+];
+
+function containsUnverifiedClaim(text: string): string | null {
+const normalized = text.replace(/\s+/g, "");
+return UNVERIFIED_CLAIMS.find((w) => normalized.includes(w.replace(/\s+/g, "")))?? null;
+}
+
+function toHashtag(raw: string): string | null {
+const cleaned = raw.replace(/^#+/, "").replace(/[\s　、。・！？!?「」『』（）()\[\]\/\\|｜:：;；,.]/g, "").trim();
+return cleaned.length >= 2 && cleaned.length <= 30? `#${cleaned}`: null;
+}
+
+/**
+* SNS告知文案の材料をローカル生成する。投稿自体はしない。
+* 入力された事実だけを使い、割引率は価格の組から計算できる場合のみ書き、
+* 誇大表現は入力にあっても採用しない。不足情報は missing_facts で明示する。
+*/
+export function draftSnsPost(input: SnsPostInput): SnsPostDraft {
+const type = input.announcementType?? "info";
+const cautions: string[] = [];
+const factsUsed: string[] = [`商品名: ${input.name}`];
+const missingFacts: string[] = [];
+
+const rawFeatures = (input.features?? []).map((f) => f.trim()).filter(Boolean);
+const features: string[] = [];
+for (const f of rawFeatures) {
+const claim = containsUnverifiedClaim(f);
+if (claim) {
+cautions.push(`特徴「${f}」には根拠を確認できない表現（${claim}）が含まれるため、文案には採用しませんでした。事実で裏付けられる場合のみ、投稿前にご自身で判断して加えてください。`);
+} else {
+features.push(f);
+}
+}
+if (features.length > 0) factsUsed.push(`特徴: ${features.join(" / ")}`);
+else missingFacts.push("特徴（素材・サイズ・仕様などの事実）");
+
+const currentPrice = input.salePrice?? input.price;
+let discountPercent: number | null = null;
+if (input.originalPrice!== undefined && currentPrice!== undefined) {
+if (currentPrice < input.originalPrice) {
+discountPercent = Math.round((1 - currentPrice / input.originalPrice) * 100);
+factsUsed.push(`価格: ${input.originalPrice.toLocaleString("ja-JP")}円 → ${currentPrice.toLocaleString("ja-JP")}円（${discountPercent}%OFFは入力価格から計算）`);
+} else {
+cautions.push("割引前価格以下になっていないため、割引表現は文案に入れませんでした。価格の入力を確認してください。");
+factsUsed.push(`価格: ${currentPrice.toLocaleString("ja-JP")}円`);
+}
+} else if (currentPrice!== undefined) {
+factsUsed.push(`価格: ${currentPrice.toLocaleString("ja-JP")}円`);
+if (type === "sale") {
+missingFacts.push("割引前価格（割引率を書くには割引前・割引後の両価格が必要です）");
+cautions.push("セール告知ですが割引前価格が未入力のため、割引率・割引額は書いていません。");
+}
+} else {
+missingFacts.push("価格");
+}
+if (currentPrice!== undefined && input.taxIncluded === undefined) {
+cautions.push("価格が税込かどうか未入力です。投稿前に税込表記を確認してください。");
+}
+if (input.stock!== undefined) factsUsed.push(`在庫: ${input.stock}点（入力時点）`);
+if (input.periodText) factsUsed.push(`期間・日時: ${input.periodText}`);
+else if (type === "sale" || type === "event") missingFacts.push("期間・日時");
+if (input.eventName) factsUsed.push(`イベント名: ${input.eventName}`);
+if (input.url) factsUsed.push(`URL: ${input.url}`);
+else missingFacts.push("商品ページURL");
+if (input.itemHidden) {
+cautions.push("この商品は現在非公開です。告知する前に公開状態と販売可否を確認してください。");
+}
+if (input.stock === 0) {
+cautions.push("在庫が0点です。販売告知として投稿する前に在庫を確認してください。");
+}
+
+const typeLabel: Record<SnsAnnouncementType, string> = {
+new: "新商品のお知らせ",
+restock: "再入荷のお知らせ",
+event: "イベントのお知らせ",
+sale: "セールのお知らせ",
+info: "お知らせ",
+};
+const headlineCandidates = [
+`${input.name}`,
+features.length > 0? `${input.name}｜${features[0]}`: `${input.name}のご案内`,
+input.eventName? `${input.eventName}：${input.name}`: `${input.name}をチェック`,
+];
+
+const priceLine =
+currentPrice === undefined
+? null
+: discountPercent!== null
+? `価格：${(input.originalPrice as number).toLocaleString("ja-JP")}円 → ${currentPrice.toLocaleString("ja-JP")}円（${discountPercent}%OFF${input.taxIncluded? "・税込": ""}）`
+: `価格：${currentPrice.toLocaleString("ja-JP")}円${input.taxIncluded? "（税込）": ""}`;
+const stockLine = input.stock!== undefined && input.stock > 0? `在庫：${input.stock}点（入力時点）`: null;
+const periodLine = input.periodText? `期間・日時：${input.periodText}`: null;
+const eventLine = input.eventName? `イベント：${input.eventName}`: null;
+
+const opening =
+input.tone === "casual"
+? `${input.name}のお知らせです。`
+: input.tone === "creator"
+? `${input.name}を頒布します。`
+: `${input.name}のご案内です。`;
+const standardLines = [
+headlineCandidates[0],
+"",
+opening,
+...features.map((f) => `・${f}`),
+...(eventLine? [eventLine]: []),
+...(periodLine? [periodLine]: []),
+...(priceLine? [priceLine]: []),
+...(stockLine? [stockLine]: []),
+...(input.url? ["", input.url]: []),
+];
+const shortParts = [
+headlineCandidates[0],
+features.length > 0? features.slice(0, 2).join("、"): null,
+priceLine,
+periodLine,
+input.url?? null,
+].filter((p): p is string => Boolean(p));
+
+const hashtagSet = new Set<string>();
+for (const raw of [...(input.keywords?? []), input.category?? "", input.name]) {
+const tag = toHashtag(raw);
+if (tag &&!containsUnverifiedClaim(tag)) hashtagSet.add(tag);
+if (hashtagSet.size >= 10) break;
+}
+const hashtags = [...hashtagSet];
+if (hashtags.length === 0) missingFacts.push("ハッシュタグ候補の材料（keywords / category）");
+
+const standardText = standardLines.join("\n") + (hashtags.length? `\n\n${hashtags.join(" ")}`: "");
+const shortText = shortParts.join(" ") + (hashtags.length? ` ${hashtags.slice(0, 3).join(" ")}`: "");
+
+return {
+headline_candidates: headlineCandidates,
+body_drafts: [
+{ label: "標準（投稿先を問わない長さ）", text: standardText, character_count: [...standardText].length},
+{ label: "短文（文字数制限のある投稿先向け）", text: shortText, character_count: [...shortText].length},
+],
+hashtag_candidates: hashtags,
+facts_used: factsUsed,
+missing_facts: missingFacts,
+cautions,
+note:
+"文案の材料だけを返します。投稿自体はしません。" +
+"入力された事実だけを使い、割引率は入力価格から計算できる場合のみ書いています。" +
+"投稿前に価格・在庫・期間・URL・公開状態が最新か必ず確認してください。",
+};
+}

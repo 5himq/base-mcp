@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.0 (2026-12-13)
+- 判定6の新規候補47〜52を実装：Resources 4件＋危険操作のElicitation確認（#47、非対応クライアントは従来確認で後方互換）、書き込み前スナップショット＆undo手順（#48、戻せない操作はundo不可と明記）、--mockモードと.mcpb用manifest（#49、実パックは未検証）、マルチショッププロファイル切替 `list_shop_profiles`／`switch_shop_profile` と書き込み時のconfirm_profile必須（#50）
+- Remote MCP＋公式化の設計と切り分け docs/remote-mcp-design.md（#51、設計のみ）、マルチMCP連携レシピ集 docs/recipes.md（#52、会計・法務・通知×各2件）
+- 計61ツール＋Prompts8件＋Resources4件、テスト86件
+
+## 0.7.0 (2026-12-13)
+- 限界ループ候補46件を番号順に実装：セットアップ診断 `setup_diagnosis`＋対話式案内 docs/setup-guide.md（#1）、休眠顧客抽出 `dormant_customers`（#18）、告知文案材料 `draft_sns_post`（#34、投稿はしない）、画像一括 `bulk_add_item_images`（#35、ファイル送信は利用者側）
+- 検証ショップで読み取り系8件を実測し docs/verification-log.md を追加（#10、書き込み・危険操作は未実行）
+- 記事下書き9本の事実更新（Hydrogen添削待ち・未公開、#21・#23）、活用事例を検証ショップ実測ベースへ更新（#24）、掲載候補リスト docs/backlink-candidates.md（#25、外部投稿なし）、API仕様差分検知 scripts/check-api-spec.mjs（#36、公式37件と差分なしを確認）
+- 計59ツール＋Prompts8件、テスト73件。npm公開（#3）はアカウント登録の本人ブラウザ経路待ち、公式レジストリ（#45）・下流掲載（#46）はnpm公開後、YouTube・X（#44）は見送り
+
 ## 0.6.0 (2026-12-13)
 - 残り12エンドポイントを危険操作として実装し、公式全37件中37件に到達（計54ツール＋Prompts8件、テスト58件）
 - 危険操作は既定で全て無効。実行にはグループ別フラグ（削除／公開切替／キャンセル・発送／個人情報更新）＋`BASE_MCP_ENABLE_WRITE=1`＋`confirm: true`＋`confirm_target_id` への対象IDの正確な再入力が必須。省略時は現在状態と差分・影響のプレビューだけ返す

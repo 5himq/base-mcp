@@ -12,7 +12,7 @@
  * - 注文者情報はマスキング既定。解除は BASE_MCP_UNMASK=1 許可時のみ。
  *   危険操作ツールの出力では解除しない。
  */
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { BaseClient, BaseApiError } from "./client.js";
 import { maskPersonalInfo } from "./masking.js";
@@ -24,14 +24,23 @@ import {
   type AuditLogFn,
   type DangerGroup,
 } from "./dangerous.js";
-import { summarizeSales, findLowStock, analyzeShop, findUndispatched, analyzeCustomers, analyzeBestSellers, analyzeCategories, analyzeCampaign, analyzeSeasonality, buildSalesReport, type OrderSummaryLike, type ItemLike, type OrderDetailLike } from "./analysis.js";
+import { summarizeSales, findLowStock, analyzeShop, findUndispatched, analyzeCustomers, findDormantCustomers, analyzeBestSellers, analyzeCategories, analyzeCampaign, analyzeSeasonality, buildSalesReport, type OrderSummaryLike, type ItemLike, type OrderDetailLike } from "./analysis.js";
 import { sendWebhook } from "./webhook.js";
-import { suggestItemCopy, suggestPrice } from "./suggest.js";
+import { suggestItemCopy, suggestPrice, draftSnsPost } from "./suggest.js";
+import { buildSetupDiagnosis, type SetupProbeResult } from "./diagnosis.js";
 import { createHash } from "node:crypto";
 import { compactValue } from "./compact.js";
+import {
+  allShopProfiles, describeShopProfiles, findShopProfile, parseShopProfiles, profilesConfigured,
+} from "./profiles.js";
+import {
+  categoryMembershipSnapshot, categorySnapshot, creationSnapshot, dangerousSnapshot,
+  itemUpdateSnapshot, reorderSnapshot, shopMemoSnapshot, stockSnapshot, variationSnapshot,
+  type Snapshot,
+} from "./snapshot.js";
 
 export const SERVER_NAME = "base-mcp-jp";
-export const SERVER_VERSION = "0.6.0";
+export const SERVER_VERSION = "0.8.0";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -61,11 +70,18 @@ export interface ServerOptions {
   clientFactory?: (token: string) => BaseClient;
   /** 危険操作の監査ログ出力先（テスト用差し替え）。 */
   auditLog?: AuditLogFn;
+  /** --mock モードか（#49）。モックであることを診断・プロファイル一覧に明示する。 */
+  mock?: boolean;
 }
 
-export function createServer(client: BaseClient, options: ServerOptions = {}): McpServer {
+export function createServer(initialClient: BaseClient, options: ServerOptions = {}): McpServer {
   const clientFactory = options.clientFactory ?? ((token: string) => new BaseClient({ token }));
   const auditLog = options.auditLog ?? defaultAuditLog;
+  const mockMode = options.mock ?? false;
+  // マルチショッププロファイル（#50）: 現在の操作対象クライアントとプロファイル名。
+  // 切替は switch_shop_profile（confirm必須）でのみ行う。
+  let client = initialClient;
+  let activeProfile = "default";
 
   async function fetchItems(c: BaseClient, maxItems: number): Promise<ItemLike[]> {
     const items: ItemLike[] = [];
@@ -103,13 +119,56 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     for (const o of targets) details.push(await client.get<OrderDetailLike>(`/api/orders/${encodeURIComponent(o.unique_key)}`));
     return details;
   }
-  function writeGate(confirm?: boolean): ToolResult | null {
+  /**
+   * プロファイル誤爆防止（#50）: プロファイルが明示定義されている場合、
+   * 書き込み実行には confirm_profile への現在プロファイル名の明示一致が必須。
+   * 未定義（単一ショップ）では従来どおり要求しない。
+   */
+  function profileGateError(confirmProfile?: string): string | null {
+    if (!profilesConfigured(process.env)) return null;
+    if (confirmProfile === activeProfile) return null;
+    return (
+      `実行しませんでした。書き込み先ショップの明示確認が必要です。` +
+      `confirm_profile に現在のプロファイル名 "${activeProfile}" を正確に指定してください` +
+      `（現在: ${confirmProfile === undefined ? "未指定" : `"${confirmProfile}"`}）。` +
+      `意図したショップでない場合は switch_shop_profile で切り替えてから実行してください。`
+    );
+  }
+
+  function writeGate(confirm?: boolean, confirmProfile?: string): ToolResult | null {
     if (!confirm) return null;
+    const profileError = profileGateError(confirmProfile);
+    if (profileError) return err(new Error(profileError));
     if (process.env.BASE_MCP_ENABLE_WRITE !== "1") {
       return err(new Error("書き込みは無効です。環境変数 BASE_MCP_ENABLE_WRITE=1 を設定し、必要なスコープのトークンを使ってください。"));
     }
     return null;
   }
+
+  const confirmProfileArg = {
+    confirm_profile: z.string().optional().describe(
+      "書き込み先プロファイル名の明示確認。プロファイル定義時（BASE_MCP_PROFILES / BASE_MCP_SHOPS）は必須で、現在のプロファイル名と完全一致しないと実行しません。list_shop_profiles で確認できます。",
+    ),
+  };
+
+  // ---- 書き込み前スナップショット（#48）用ヘルパー ----
+  type Rec = Record<string, unknown>;
+  const unwrapRec = (data: unknown, key: string): Rec => {
+    if (data === null || typeof data !== "object") return {};
+    const obj = data as Rec;
+    const inner = obj[key];
+    return (inner !== null && typeof inner === "object" ? inner : obj) as Rec;
+  };
+  const fetchItemRec = async (itemId: number): Promise<Rec> => unwrapRec(await client.get(`/api/items/${itemId}`), "item");
+  /** dry-run用: スナップショット取得に失敗してもプレビュー自体は返す。 */
+  async function trySnapshot(fn: () => Promise<Snapshot>): Promise<{ snapshot: Snapshot } | { snapshot_error: string }> {
+    try {
+      return { snapshot: await fn() };
+    } catch (e) {
+      return { snapshot_error: `書き込み前スナップショットを取得できませんでした: ${e instanceof Error ? e.message : String(e)}` };
+    }
+  }
+  const withUndo = (snapshot: Snapshot) => ({ snapshot, undo_instructions: snapshot.undo_instructions });
 
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
 
@@ -460,7 +519,7 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
         stock: z.number().int().min(0).max(1_000_000).optional().describe("在庫数（既定0）。"),
         detail: z.string().max(100_000).optional().describe("商品説明文。"),
         identifier: z.string().max(255).optional().describe("商品コード（任意）。"),
-        confirm: z.boolean().optional().describe("trueのときだけ実際に作成します。省略時はプレビューだけ返します。"),
+        confirm: z.boolean().optional().describe("trueのときだけ実際に作成します。省略時はプレビューだけ返します。"), ...confirmProfileArg,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
@@ -477,11 +536,15 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
         if (!args.confirm) {
           return ok({ dry_run: true, will_create_visible: false, payload, note: "プレビューです。作成するには confirm=true を指定してください。作成しても非公開のままです。" });
         }
+        const profileError = profileGateError(args.confirm_profile);
+        if (profileError) return err(new Error(profileError));
         if (process.env.BASE_MCP_ENABLE_WRITE !== "1") {
           return err(new Error("書き込みは無効です。環境変数 BASE_MCP_ENABLE_WRITE=1 を設定し、items.create スコープのトークンを使ってください。"));
         }
         const created = await client.post("/api/items", payload);
-        return ok({ dry_run: false, created_visible: false, item: compactValue(created) });
+        const snapshot = creationSnapshot("create_item_draft", args.name, { existed: false }, "delete_item",
+          "作成前は存在しませんでした。戻す（消す）場合は、作成された商品IDを指定して delete_item（危険操作・既定無効）で削除してください。非公開のまま放置してもショップには表示されません。");
+        return ok({ dry_run: false, created_visible: false, item: compactValue(created), ...withUndo(snapshot) });
       } catch (e) {
         return err(e);
       }
@@ -555,16 +618,16 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     },
     async (args) => {
       try {
-        const aliases = (process.env.BASE_MCP_SHOPS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+        // プロファイル定義（#50）と整合: BASE_MCP_PROFILES 優先、無ければ既存 BASE_MCP_SHOPS。
+        const defined = parseShopProfiles(process.env);
         const shops: Array<{ alias: string; client: BaseClient }> = [];
-        if (aliases.length === 0) {
+        if (defined.length === 0) {
           shops.push({ alias: "default", client });
         } else {
-          for (const alias of aliases) {
-            const envKey = `BASE_MCP_TOKEN_${alias.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
-            const token = process.env[envKey];
-            if (!token) return err(new Error(`店舗「${alias}」のトークンが未設定です。環境変数 ${envKey} を設定してください。`));
-            shops.push({ alias, client: clientFactory(token) });
+          for (const profile of defined) {
+            const token = process.env[profile.tokenEnv];
+            if (!token) return err(new Error(`店舗「${profile.name}」のトークンが未設定です。環境変数 ${profile.tokenEnv} を設定してください。`));
+            shops.push({ alias: profile.name, client: clientFactory(token) });
           }
         }
         const results = [];
@@ -592,6 +655,7 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
           }
         }
         return ok({
+          active_profile: activeProfile,
           shop_count: shops.length,
           totals: { total_sales: totalSales, order_count: totalOrders, undispatched_count: totalUndispatched },
           shops: results,
@@ -736,14 +800,15 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     inputSchema: {
       item_id: z.number().int().min(1), count: z.number().int().min(0).max(100000),
       variation_id: z.number().int().min(0).optional().describe("種類を持つ商品では必須。"),
-      confirm: z.boolean().optional(),
+      confirm: z.boolean().optional(), ...confirmProfileArg,
     }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, async (args) => {
     try {
       const payload = { count: args.count, ...(args.variation_id !== undefined ? { variation_id: args.variation_id } : {}) };
-      if (!args.confirm) return ok({ dry_run: true, item_id: args.item_id, payload, note: "プレビューです。実行するにはconfirm=trueを指定してください。" });
-      const gate = writeGate(args.confirm); if (gate) return gate;
-      return ok({ dry_run: false, result: await client.put(`/api/items/${args.item_id}/stock`, payload) });
+      if (!args.confirm) return ok({ dry_run: true, item_id: args.item_id, payload, ...(await trySnapshot(async () => stockSnapshot(await fetchItemRec(args.item_id), args.item_id, args.variation_id))), note: "プレビューです。実行するにはconfirm=trueを指定してください。" });
+      const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
+      const snapshot = stockSnapshot(await fetchItemRec(args.item_id), args.item_id, args.variation_id);
+      return ok({ dry_run: false, result: await client.put(`/api/items/${args.item_id}/stock`, payload), ...withUndo(snapshot) });
     } catch (e) { return err(e); }
   });
 
@@ -757,15 +822,16 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
       identifier: z.string().max(50).regex(/^[a-zA-Z0-9_-]+$/).nullable().optional(),
       price: z.number().int().min(50).max(100000000).optional(),
       quantity_limit: z.number().int().min(1).max(100).nullable().optional(),
-      confirm: z.boolean().optional(),
+      confirm: z.boolean().optional(), ...confirmProfileArg,
     }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, async (args) => {
     try {
-      const { item_id, confirm, ...payload } = args;
+      const { item_id, confirm, confirm_profile, ...payload } = args;
       if (Object.keys(payload).length === 0) return err(new Error("変更する項目を1つ以上指定してください。"));
-      if (!confirm) return ok({ dry_run: true, item_id, payload, warning: payload.price !== undefined ? "価格変更でセール割引が解除されます。" : null });
-      const gate = writeGate(confirm); if (gate) return gate;
-      return ok({ dry_run: false, result: await client.post(`/api/items/${item_id}`, payload) });
+      if (!confirm) return ok({ dry_run: true, item_id, payload, ...(await trySnapshot(async () => itemUpdateSnapshot(await fetchItemRec(item_id), item_id, payload))), warning: payload.price !== undefined ? "価格変更でセール割引が解除されます。" : null });
+      const gate = writeGate(confirm, confirm_profile); if (gate) return gate;
+      const snapshot = itemUpdateSnapshot(await fetchItemRec(item_id), item_id, payload);
+      return ok({ dry_run: false, result: await client.post(`/api/items/${item_id}`, payload), ...withUndo(snapshot) });
     } catch (e) { return err(e); }
   });
 
@@ -775,14 +841,17 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     inputSchema: {
       name: z.string().min(1).max(30),
       parent_id: z.number().int().min(0).nullable().optional(),
-      confirm: z.boolean().optional(),
+      confirm: z.boolean().optional(), ...confirmProfileArg,
     }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, async (args) => {
     try {
       const payload = { name: args.name, ...(args.parent_id !== undefined ? { parent_id: args.parent_id } : {}) };
       if (!args.confirm) return ok({ dry_run: true, payload });
-      const gate = writeGate(args.confirm); if (gate) return gate;
-      return ok({ dry_run: false, result: await client.post("/api/item_categories", payload) });
+      const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
+      const result = await client.post("/api/item_categories", payload);
+      const snapshot = creationSnapshot("create_category", args.name, { existed: false }, "delete_category",
+        "作成前は存在しませんでした。戻す（消す）場合は、作成されたカテゴリIDを指定して delete_category（危険操作・既定無効）で削除してください。");
+      return ok({ dry_run: false, result, ...withUndo(snapshot) });
     } catch (e) { return err(e); }
   });
 
@@ -790,14 +859,23 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     title: "注文ショップメモ更新（要有効化）",
     description: "注文のショップ内部メモを設定します。空文字で削除します。購入者へメールは送られません。環境変数BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: orders.read / orders.update。",
     inputSchema: {
-      unique_key: z.string().min(1).max(64), text: z.string().max(1000), confirm: z.boolean().optional(),
+      unique_key: z.string().min(1).max(64), text: z.string().max(1000), confirm: z.boolean().optional(), ...confirmProfileArg,
     }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, async (args) => {
     try {
-      if (!args.confirm) return ok({ dry_run: true, unique_key: args.unique_key, text_length: args.text.length });
-      const gate = writeGate(args.confirm); if (gate) return gate;
+      const memoSnapshot = async () => {
+        const order = unwrapRec(await client.get(`/api/orders/${encodeURIComponent(args.unique_key)}`), "order");
+        const memo = order.shop_memo;
+        const beforeText = typeof memo === "string" ? memo
+          : memo !== null && typeof memo === "object" && typeof (memo as Rec).text === "string" ? (memo as Rec).text as string
+          : typeof order.memo === "string" ? order.memo : null;
+        return shopMemoSnapshot(args.unique_key, beforeText);
+      };
+      if (!args.confirm) return ok({ dry_run: true, unique_key: args.unique_key, text_length: args.text.length, ...(await trySnapshot(memoSnapshot)) });
+      const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
+      const snapshot = await memoSnapshot();
       const result = await client.put(`/api/orders/${encodeURIComponent(args.unique_key)}/shop_memo`, { text: args.text });
-      return ok({ dry_run: false, result: result ?? { updated: true } });
+      return ok({ dry_run: false, result: result ?? { updated: true }, ...withUndo(snapshot) });
     } catch (e) { return err(e); }
   });
 
@@ -912,13 +990,15 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     description: "商品に種類を追加します。在庫は作成直後0で、update_stockで設定してください。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
     inputSchema: { item_id: z.number().int().min(1), name: z.string().min(1).max(255),
       identifier: z.string().max(50).regex(idPat).nullable().optional(),
-      barcode: z.string().max(50).regex(idPat).nullable().optional(), confirm: z.boolean().optional() },
+      barcode: z.string().max(50).regex(idPat).nullable().optional(), confirm: z.boolean().optional(), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
-    const { item_id, confirm, ...payload } = args;
+    const { item_id, confirm, confirm_profile, ...payload } = args;
     if (!confirm) return ok({ dry_run: true, item_id, payload, note: "作成直後の在庫は0です。" });
-    const gate = writeGate(confirm); if (gate) return gate;
-    return ok({ dry_run: false, result: await client.post(`/api/items/${item_id}/variations`, payload) });
+    const gate = writeGate(confirm, confirm_profile); if (gate) return gate;
+    const result = await client.post(`/api/items/${item_id}/variations`, payload);
+    const snapshot = creationSnapshot("add_variation", String(item_id), { item_id }, "delete_variation", "戻す場合は、作成された種類IDを指定して delete_variation（危険操作・既定無効）で削除してください。");
+    return ok({ dry_run: false, result, ...withUndo(snapshot) });
   } catch (e) { return err(e); } });
 
   server.registerTool("update_variation", {
@@ -927,95 +1007,129 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     inputSchema: { item_id: z.number().int().min(1), variation_id: z.number().int().min(1),
       name: z.string().min(1).max(255).optional(),
       identifier: z.string().max(50).regex(idPat).nullable().optional(),
-      barcode: z.string().max(50).regex(idPat).nullable().optional(), confirm: z.boolean().optional() },
+      barcode: z.string().max(50).regex(idPat).nullable().optional(), confirm: z.boolean().optional(), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
-    const { item_id, variation_id, confirm, ...payload } = args;
+    const { item_id, variation_id, confirm, confirm_profile, ...payload } = args;
     if (Object.keys(payload).length === 0) return err(new Error("変更する項目を1つ以上指定してください。"));
-    if (!confirm) return ok({ dry_run: true, item_id, variation_id, payload });
-    const gate = writeGate(confirm); if (gate) return gate;
-    return ok({ dry_run: false, result: await client.post(`/api/items/${item_id}/variations/${variation_id}`, payload) });
+    const varSnapshot = async () => {
+      const data = await client.get(`/api/items/${item_id}/variations`) as { variations?: Rec[] } | Rec[];
+      const variation = (Array.isArray(data) ? data : data.variations ?? []).find((v) => Number(v.id) === variation_id);
+      if (!variation) throw new Error(`種類が見つかりません: item_id=${item_id}, variation_id=${variation_id}`);
+      return variationSnapshot(variation, item_id, variation_id, payload);
+    };
+    if (!confirm) return ok({ dry_run: true, item_id, variation_id, payload, ...(await trySnapshot(varSnapshot)) });
+    const gate = writeGate(confirm, confirm_profile); if (gate) return gate;
+    const snapshot = await varSnapshot();
+    return ok({ dry_run: false, result: await client.post(`/api/items/${item_id}/variations/${variation_id}`, payload), ...withUndo(snapshot) });
   } catch (e) { return err(e); } });
 
   server.registerTool("reorder_variations", {
     title: "種類の並び替え（要有効化）",
     description: "その商品の全種類IDを表示順に並べて指定します（全置換、部分指定・重複不可）。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
     inputSchema: { item_id: z.number().int().min(1),
-      variation_ids: z.array(z.number().int().min(0)).min(1).max(1000), confirm: z.boolean().optional() },
+      variation_ids: z.array(z.number().int().min(0)).min(1).max(1000), confirm: z.boolean().optional(), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
     if (new Set(args.variation_ids).size !== args.variation_ids.length) return err(new Error("variation_idsに重複があります。"));
-    if (!args.confirm) return ok({ dry_run: true, item_id: args.item_id, variation_ids: args.variation_ids });
-    const gate = writeGate(args.confirm); if (gate) return gate;
+    const reorderSnap = async () => {
+      const data = await client.get(`/api/items/${args.item_id}/variations`) as { variations?: Rec[] } | Rec[];
+      const ids = (Array.isArray(data) ? data : data.variations ?? []).map((v) => Number(v.id));
+      return reorderSnapshot("reorder_variations", args.item_id, ids);
+    };
+    if (!args.confirm) return ok({ dry_run: true, item_id: args.item_id, variation_ids: args.variation_ids, ...(await trySnapshot(reorderSnap)) });
+    const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
+    const snapshot = await reorderSnap();
     const result = await client.put(`/api/items/${args.item_id}/variations`, { variation_ids: args.variation_ids });
-    return ok({ dry_run: false, result: result ?? { reordered: true } });
+    return ok({ dry_run: false, result: result ?? { reordered: true }, ...withUndo(snapshot) });
   } catch (e) { return err(e); } });
 
   server.registerTool("create_upload_url", {
     title: "画像アップロード先発行（要有効化）",
     description: "商品画像用にアップロード先とfile_idを発行します。発行後、upload_urlへupload_fields全項目＋fileをmultipart/form-dataで送信し、add_item_imageへfile_idを渡してください。upload_url/upload_fieldsは期限付きの送信先情報のため共有しないでください。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: files.write。",
-    inputSchema: { content_type: z.enum(["image/gif", "image/jpeg", "image/png"]), confirm: z.boolean().optional() },
+    inputSchema: { content_type: z.enum(["image/gif", "image/jpeg", "image/png"]), confirm: z.boolean().optional(), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
     const payload = { purpose: "item_image", content_type: args.content_type };
     if (!args.confirm) return ok({ dry_run: true, payload, note: "発行だけではアップロード完了しません。" });
-    const gate = writeGate(args.confirm); if (gate) return gate;
-    return ok({ dry_run: false, result: await client.post("/api/files", payload) });
+    const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
+    const result = await client.post("/api/files", payload);
+    const snapshot = creationSnapshot("create_upload_url", args.content_type, { issued: false }, null,
+      "発行したアップロード先・file_idには期限があり、取り消しは不要です（使わなければ失効します）。undo不可ではなく、戻す操作自体がありません。");
+    return ok({ dry_run: false, result, ...withUndo(snapshot) });
   } catch (e) { return err(e); } });
 
   server.registerTool("add_item_image", {
     title: "商品画像追加（要有効化）",
     description: "アップロード済みfile_idで商品画像を末尾に追加します（最大20枚）。手順はcreate_upload_url→ファイル送信→本ツールです。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
-    inputSchema: { item_id: z.number().int().min(1), file_id: z.string().min(1).max(1024), confirm: z.boolean().optional() },
+    inputSchema: { item_id: z.number().int().min(1), file_id: z.string().min(1).max(1024), confirm: z.boolean().optional(), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
     if (!args.confirm) return ok({ dry_run: true, item_id: args.item_id, file_id_length: args.file_id.length });
-    const gate = writeGate(args.confirm); if (gate) return gate;
-    return ok({ dry_run: false, result: await client.post(`/api/items/${args.item_id}/images`, { file_id: args.file_id }) });
+    const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
+    const result = await client.post(`/api/items/${args.item_id}/images`, { file_id: args.file_id });
+    const snapshot = creationSnapshot("add_item_image", String(args.item_id), { item_id: args.item_id }, "delete_item_image",
+      "戻す場合は、追加された画像IDを指定して delete_item_image（危険操作・既定無効）で削除してください。");
+    return ok({ dry_run: false, result, ...withUndo(snapshot) });
   } catch (e) { return err(e); } });
 
   server.registerTool("reorder_item_images", {
     title: "商品画像の並び替え（要有効化）",
     description: "その商品の全画像IDを表示順に並べて指定します（1〜20件、全置換、部分指定・重複不可）。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
     inputSchema: { item_id: z.number().int().min(1),
-      image_ids: z.array(z.number().int().min(0)).min(1).max(20), confirm: z.boolean().optional() },
+      image_ids: z.array(z.number().int().min(0)).min(1).max(20), confirm: z.boolean().optional(), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
     if (new Set(args.image_ids).size !== args.image_ids.length) return err(new Error("image_idsに重複があります。"));
-    if (!args.confirm) return ok({ dry_run: true, item_id: args.item_id, image_ids: args.image_ids });
-    const gate = writeGate(args.confirm); if (gate) return gate;
-    return ok({ dry_run: false, result: await client.put(`/api/items/${args.item_id}/images`, { image_ids: args.image_ids }) });
+    const reorderSnap = async () => {
+      const data = await client.get(`/api/items/${args.item_id}/images`) as { images?: Rec[] } | Rec[];
+      const ids = (Array.isArray(data) ? data : data.images ?? []).map((i) => Number(i.id));
+      return reorderSnapshot("reorder_item_images", args.item_id, ids);
+    };
+    if (!args.confirm) return ok({ dry_run: true, item_id: args.item_id, image_ids: args.image_ids, ...(await trySnapshot(reorderSnap)) });
+    const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
+    const snapshot = await reorderSnap();
+    const result = await client.put(`/api/items/${args.item_id}/images`, { image_ids: args.image_ids });
+    return ok({ dry_run: false, result: result ?? { reordered: true }, ...withUndo(snapshot) });
   } catch (e) { return err(e); } });
 
   server.registerTool("update_category", {
     title: "カテゴリ編集（要有効化）",
     description: "カテゴリの表示名を変更します。上位カテゴリ・並び順は変更できません。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / item_categories.write。",
-    inputSchema: { category_id: z.number().int().min(1), name: z.string().min(1).max(30), confirm: z.boolean().optional() },
+    inputSchema: { category_id: z.number().int().min(1), name: z.string().min(1).max(30), confirm: z.boolean().optional(), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
-    if (!args.confirm) return ok({ dry_run: true, category_id: args.category_id, payload: { name: args.name } });
-    const gate = writeGate(args.confirm); if (gate) return gate;
+    const catSnap = async () => categorySnapshot(unwrapRec(await client.get(`/api/item_categories/${args.category_id}`), "category"), args.category_id);
+    if (!args.confirm) return ok({ dry_run: true, category_id: args.category_id, payload: { name: args.name }, ...(await trySnapshot(catSnap)) });
+    const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
+    const snapshot = await catSnap();
     const result = await client.post(`/api/item_categories/${args.category_id}`, { name: args.name });
-    return ok({ dry_run: false, result: result ?? { updated: true } });
+    return ok({ dry_run: false, result: result ?? { updated: true }, ...withUndo(snapshot) });
   } catch (e) { return err(e); } });
 
   server.registerTool("add_item_to_category", {
     title: "カテゴリに商品を追加（要有効化）",
     description: "カテゴリに商品を1件追加します。既に登録済みでも成功します。外す操作は remove_item_from_category（危険操作・既定無効）です。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
-    inputSchema: { category_id: z.number().int().min(1), item_id: z.number().int().min(1), confirm: z.boolean().optional() },
+    inputSchema: { category_id: z.number().int().min(1), item_id: z.number().int().min(1), confirm: z.boolean().optional(), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
-    if (!args.confirm) return ok({ dry_run: true, category_id: args.category_id, item_id: args.item_id });
-    const gate = writeGate(args.confirm); if (gate) return gate;
+    const memberSnap = async () => {
+      const item = await fetchItemRec(args.item_id);
+      const cats = (Array.isArray(item.categories) ? item.categories : []) as Rec[];
+      return categoryMembershipSnapshot(args.category_id, args.item_id, cats.some((c) => Number(c.id) === args.category_id));
+    };
+    if (!args.confirm) return ok({ dry_run: true, category_id: args.category_id, item_id: args.item_id, ...(await trySnapshot(memberSnap)) });
+    const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
+    const snapshot = await memberSnap();
     const result = await client.put(`/api/item_categories/${args.category_id}/items/${args.item_id}`);
-    return ok({ dry_run: false, result: result ?? { added: true } });
+    return ok({ dry_run: false, result: result ?? { added: true }, ...withUndo(snapshot) });
   } catch (e) { return err(e); } });
 
   server.registerTool("reorder_item", {
     title: "商品の並び順変更（要有効化）",
     description: "商品を一覧の先頭/末尾、または基準商品の直前/直後へ移動します。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
     inputSchema: { item_id: z.number().int().min(1), move_to: z.enum(["first", "last", "before", "after"]),
-      neighbor_item_id: z.number().int().min(0).max(2147483647).optional(), confirm: z.boolean().optional() },
+      neighbor_item_id: z.number().int().min(0).max(2147483647).optional(), confirm: z.boolean().optional(), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
     const relative = args.move_to === "before" || args.move_to === "after";
@@ -1023,16 +1137,18 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     if (relative && args.neighbor_item_id === args.item_id) return err(new Error("移動する商品自身は基準にできません。"));
     const payload = relative ? { move_to: args.move_to, neighbor_item_id: args.neighbor_item_id } : { move_to: args.move_to };
     if (!args.confirm) return ok({ dry_run: true, item_id: args.item_id, payload });
-    const gate = writeGate(args.confirm); if (gate) return gate;
+    const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
+    const snapshot = creationSnapshot("reorder_item", String(args.item_id), { item_id: args.item_id, move_to: args.move_to }, "reorder_item",
+      "変更前の正確な位置はAPIから取得できないため、自動の戻し手順は作れません。戻す場合は list_items で現在の並びを確認し、reorder_item で基準商品を指定して移動し直してください。");
     const result = await client.put(`/api/items/${args.item_id}/list_order`, payload);
-    return ok({ dry_run: false, result: result ?? { reordered: true } });
+    return ok({ dry_run: false, result: result ?? { reordered: true }, ...withUndo(snapshot) });
   } catch (e) { return err(e); } });
 
   server.registerTool("reorder_category", {
     title: "カテゴリの並び順変更（要有効化）",
     description: "カテゴリを同じ階層の先頭/末尾、または基準カテゴリの直前/直後へ移動します。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / item_categories.write。",
     inputSchema: { category_id: z.number().int().min(1), move_to: z.enum(["first", "last", "before", "after"]),
-      neighbor_category_id: z.number().int().min(0).max(2147483647).optional(), confirm: z.boolean().optional() },
+      neighbor_category_id: z.number().int().min(0).max(2147483647).optional(), confirm: z.boolean().optional(), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
     const relative = args.move_to === "before" || args.move_to === "after";
@@ -1040,9 +1156,11 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     if (relative && args.neighbor_category_id === args.category_id) return err(new Error("移動するカテゴリ自身は基準にできません。"));
     const payload = relative ? { move_to: args.move_to, neighbor_category_id: args.neighbor_category_id } : { move_to: args.move_to };
     if (!args.confirm) return ok({ dry_run: true, category_id: args.category_id, payload });
-    const gate = writeGate(args.confirm); if (gate) return gate;
+    const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
+    const snapshot = creationSnapshot("reorder_category", String(args.category_id), { category_id: args.category_id, move_to: args.move_to }, "reorder_category",
+      "変更前の正確な位置はAPIから取得できないため、自動の戻し手順は作れません。戻す場合は list_categories で現在の並びを確認し、reorder_category で基準カテゴリを指定して移動し直してください。");
     const result = await client.put(`/api/item_categories/${args.category_id}/list_order`, payload);
-    return ok({ dry_run: false, result: result ?? { reordered: true } });
+    return ok({ dry_run: false, result: result ?? { reordered: true }, ...withUndo(snapshot) });
   } catch (e) { return err(e); } });
 
   server.registerTool("bulk_update_stock", {
@@ -1051,16 +1169,18 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     inputSchema: { entries: z.array(z.object({
         item_id: z.number().int().min(1), count: z.number().int().min(0).max(100000),
         variation_id: z.number().int().min(0).optional() })).min(1).max(50),
-      confirm: z.boolean().optional() },
+      confirm: z.boolean().optional(), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
     if (!args.confirm) return ok({ dry_run: true, count: args.entries.length, entries: args.entries });
-    const gate = writeGate(args.confirm); if (gate) return gate;
+    const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
     const results = [];
     for (const e of args.entries) {
       try {
         const payload = { count: e.count, ...(e.variation_id !== undefined ? { variation_id: e.variation_id } : {}) };
-        results.push({ ...e, ok: true, result: await client.put(`/api/items/${e.item_id}/stock`, payload) });
+        // スナップショット取得に失敗した件は書き込まず失敗として報告する。
+        const snapshot = stockSnapshot(await fetchItemRec(e.item_id), e.item_id, e.variation_id);
+        results.push({ ...e, ok: true, result: await client.put(`/api/items/${e.item_id}/stock`, payload), snapshot, undo_instructions: snapshot.undo_instructions });
       } catch (ex) { results.push({ ...e, ok: false, error: ex instanceof Error ? ex.message : String(ex) }); }
     }
     return ok({ dry_run: false, succeeded: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results });
@@ -1073,52 +1193,350 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
         name: z.string().min(1).max(255), price: z.number().int().min(0).max(100000000),
         stock: z.number().int().min(0).max(1000000).optional(),
         detail: z.string().max(100000).optional(), identifier: z.string().max(255).optional() })).min(1).max(20),
-      confirm: z.boolean().optional() },
+      confirm: z.boolean().optional(), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
     const payloads = args.items.map((i) => ({ name: i.name, price: i.price, stock: i.stock ?? 0,
       ...(i.detail !== undefined ? { detail: i.detail } : {}),
       ...(i.identifier !== undefined ? { identifier: i.identifier } : {}), visible: false }));
     if (!args.confirm) return ok({ dry_run: true, count: payloads.length, payloads, note: "全て非公開で作成されます。" });
-    const gate = writeGate(args.confirm); if (gate) return gate;
+    const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
     const results = [];
     for (const payload of payloads) {
       try { results.push({ name: payload.name, ok: true, item: compactValue(await client.post("/api/items", payload)) }); }
       catch (ex) { results.push({ name: payload.name, ok: false, error: ex instanceof Error ? ex.message : String(ex) }); }
     }
-    return ok({ dry_run: false, succeeded: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results });
+    const snapshot = creationSnapshot("bulk_create_item_drafts", `${payloads.length}件`, { existed: false }, "delete_item",
+      "作成前は存在しませんでした。戻す（消す）場合は、作成された各商品IDを指定して delete_item（危険操作・既定無効）で1件ずつ削除してください。全て非公開のため放置しても表示されません。");
+    return ok({ dry_run: false, succeeded: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results, ...withUndo(snapshot) });
   } catch (e) { return err(e); } });
 
+
+  // ---- 限界ループ候補のツール実装（#1 診断 / #18 休眠顧客 / #34 SNS文案 / #35 画像一括） ----
+  server.registerTool("setup_diagnosis", {
+    title: "セットアップ診断",
+    description:
+      "トークンの有無・接続可否・スコープ不足の可能性・各種有効化フラグの状態を診断し、失敗時は理由を分類して次の一手を示します。" +
+      "トークンの値やショップ名・メールアドレス等の個人情報は一切返しません。接続確認は読み取りAPI（GET /api/user）を1件だけ呼び、レスポンス本文は破棄します。" +
+      "導入直後や、認証・権限エラーで詰まったときに最初に使ってください。手順の全体像は docs/setup-guide.md です。必要なスコープ: user.read（接続確認時）。",
+    inputSchema: {
+      check_connection: z.boolean().optional().describe("falseで接続確認をせず設定状態だけ診断します（既定true）。"),
+      intended_scopes: z.array(z.enum([
+        "user.read", "items.read", "items.create", "items.update", "items.delete", "items.publish",
+        "item_categories.write", "files.write", "orders.read", "orders.update", "orders.dispatch", "orders.cancel",
+      ])).max(12).optional().describe("利用予定のスコープ。user.read以外はこの診断では未確認として切り分け案内を出します。"),
+    },
+    annotations: readOnly,
+  }, async (args) => {
+    try {
+      const aliases = (process.env.BASE_MCP_SHOPS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+      const missingShopTokens = aliases.filter((alias) => {
+        const envKey = `BASE_MCP_TOKEN_${alias.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
+        return !process.env[envKey]?.trim();
+      }).length;
+      const config = {
+        tokenPresentInClient: client.hasToken(),
+        tokenEnvPresent: Boolean(process.env.BASE_ACCESS_TOKEN?.trim()),
+        writeEnabled: process.env.BASE_MCP_ENABLE_WRITE === "1",
+        unmaskEnabled: process.env.BASE_MCP_UNMASK === "1",
+        dangerGroupsEnabled: (Object.keys(DANGER_GROUP_ENV) as DangerGroup[])
+          .filter((g) => process.env[DANGER_GROUP_ENV[g]] === "1"),
+        webhookConfigured: Boolean(process.env.BASE_MCP_WEBHOOK_URL?.trim()),
+        multiShopAliasCount: aliases.length,
+        multiShopMissingTokenCount: missingShopTokens,
+      };
+      let probe: SetupProbeResult = { checked: false, ok: null, status: null };
+      if (args.check_connection !== false && config.tokenPresentInClient) {
+        try {
+          await client.get("/api/user"); // 本文は破棄する（個人情報を返さない）
+          probe = { checked: true, ok: true, status: 200 };
+        } catch (e) {
+          // エラーメッセージ原文は返さず、ステータスだけを分類に使う。
+          probe = { checked: true, ok: false, status: e instanceof BaseApiError ? e.status : 0 };
+        }
+      }
+      return ok({ ...buildSetupDiagnosis(config, probe, args.intended_scopes ?? []), mock_mode: mockMode, active_profile: activeProfile });
+    } catch (e) { return err(e); }
+  });
+
+  server.registerTool("dormant_customers", {
+    title: "休眠顧客抽出（ハッシュ化）",
+    description:
+      "最終購入からの経過日数が閾値以上の顧客を抽出します。顧客はハッシュ化IDでのみ表示し、氏名・住所・メールアドレスそのものは返しません。" +
+      "取得範囲の外の購入は見えないため、閾値より十分に古い ordered_from_date を指定してください（省略時は直近3ヶ月が対象で、それより前の最終購入は抽出できません）。" +
+      "再訪促進の対象規模の把握に使ってください。必要なスコープ: orders.read。",
+    inputSchema: {
+      threshold_days: z.number().int().min(1).max(3650).optional().describe("休眠とみなす最終購入からの経過日数（既定90）。"),
+      ordered_from_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("検索開始日（YYYY-MM-DD、JST）。閾値より古い日付を推奨。範囲は最長1年。"),
+      ordered_to_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("検索終了日（YYYY-MM-DD、JST）。省略時は当日。"),
+      as_of_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("経過日数の基準日（YYYY-MM-DD、JST）。省略時は当日。"),
+      min_orders: z.number().int().min(1).max(1000).optional().describe("対象とする最小購入回数（既定1）。リピーターだけ見たい場合は2以上。"),
+      limit: z.number().int().min(1).max(200).optional().describe("返す顧客の最大件数（既定50、経過日数の長い順）。"),
+      max_pages: z.number().int().min(1).max(20).optional().describe("取得する最大ページ数（既定5）。"),
+    },
+    annotations: readOnly,
+  }, async (args) => {
+    try {
+      const { orders, truncated } = await fetchOrders(client, args.ordered_from_date, args.ordered_to_date, args.max_pages ?? 5);
+      const now = args.as_of_date ? new Date(`${args.as_of_date}T12:00:00+09:00`) : new Date();
+      const result = findDormantCustomers(
+        orders as Array<OrderSummaryLike & { customer?: { mail_address?: string | null } }>,
+        (mail) => createHash("sha256").update(mail).digest("hex").slice(0, 12),
+        args.threshold_days ?? 90,
+        now,
+        args.limit ?? 50,
+        args.min_orders ?? 1,
+      );
+      return ok({ ...result, fetched_orders: orders.length, truncated });
+    } catch (e) { return err(e); }
+  });
+
+  server.registerTool("draft_sns_post", {
+    title: "SNS告知文案の材料作成",
+    description:
+      "商品情報からSNS告知の見出し候補・本文案（標準／短文）・ハッシュタグ候補・注意書きをローカル生成します。投稿自体はしません。" +
+      "入力された事実だけを使い、割引率は割引前・割引後の両価格がそろい実際に安い場合のみ計算します。根拠を確認できない誇大表現は入力にあっても採用しません。" +
+      "item_idを指定すると商品名・価格・在庫・公開状態を読み取ります。必要なスコープ: items.read（item_id指定時）。",
+    inputSchema: {
+      name: z.string().min(1).max(255).optional().describe("商品名。item_id指定時は省略可。"),
+      item_id: z.number().int().min(0).optional().describe("既存商品ID。指定時は商品情報を読み取ります。"),
+      announcement_type: z.enum(["new", "restock", "event", "sale", "info"]).optional().describe("告知の種類（既定info）。"),
+      features: z.array(z.string().max(255)).max(20).optional().describe("特徴の箇条書き（事実のみ）。"),
+      price: z.number().int().min(0).optional().describe("価格（円）。item_id指定時は省略可。"),
+      original_price: z.number().int().min(1).optional().describe("割引前の価格（円）。割引率の計算に使います。"),
+      sale_price: z.number().int().min(0).optional().describe("割引後の価格（円）。"),
+      tax_included: z.boolean().optional().describe("価格が税込かどうか。未指定時は注意書きで確認を促します。"),
+      stock: z.number().int().min(0).optional().describe("在庫数（入力時点の事実）。"),
+      period_text: z.string().max(100).optional().describe("期間・日時の事実テキスト（例: 12月20日〜12月25日）。"),
+      event_name: z.string().max(100).optional().describe("イベント名（事実）。"),
+      url: z.string().url().max(2048).refine((u) => u.startsWith("https://") || u.startsWith("http://"), "http(s) URLを指定してください")
+        .optional().describe("商品ページ等のURL。"),
+      category: z.string().max(100).optional().describe("カテゴリ名（ハッシュタグ候補の材料）。"),
+      keywords: z.array(z.string().max(50)).max(20).optional().describe("ハッシュタグ候補の材料キーワード。"),
+      tone: z.enum(["polite", "casual", "creator"]).optional().describe("文体。polite=丁寧、casual=くだけた、creator=頒布向け。"),
+    },
+    annotations: readOnly,
+  }, async (args) => {
+    try {
+      let name = args.name;
+      let price = args.price;
+      let stock = args.stock;
+      let itemHidden: boolean | undefined;
+      if (args.item_id !== undefined) {
+        const item = await client.get<{ name: string; price?: number; stock?: number; visible?: boolean }>(`/api/items/${args.item_id}`);
+        name = name ?? item.name;
+        price = price ?? item.price;
+        stock = stock ?? item.stock;
+        itemHidden = item.visible === false;
+      }
+      if (!name) return err(new Error("name か item_id のどちらかが必要です。"));
+      return ok(draftSnsPost({
+        name,
+        announcementType: args.announcement_type,
+        features: args.features,
+        price,
+        originalPrice: args.original_price,
+        salePrice: args.sale_price,
+        taxIncluded: args.tax_included,
+        stock,
+        periodText: args.period_text,
+        eventName: args.event_name,
+        url: args.url,
+        category: args.category,
+        keywords: args.keywords,
+        tone: args.tone,
+        itemHidden,
+      }));
+    } catch (e) { return err(e); }
+  });
+
+  server.registerTool("bulk_add_item_images", {
+    title: "商品画像一括追加（要有効化）",
+    description:
+      "複数画像のアップロード先発行から商品への追加までを1ツールにまとめたワークフローです（最大20件、1件ずつ順に実行し成否を個別に返します）。" +
+      "手順: (1) stage=issue_upload_urls で content_types 分のアップロード先と file_id を発行 → (2) ファイル送信自体は利用者側で行います" +
+      "（各 upload_url へ upload_fields 全項目＋file を multipart/form-data で送信。このツールはファイル自体を送信しません）→ " +
+      "(3) stage=add_uploaded_images で送信済み file_ids を商品へ追加します。upload_url/upload_fields は期限付きの送信先情報のため共有しないでください。" +
+      "部分的に失敗した場合は成功分を巻き戻さず、成否を正直に報告します。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビュー（dry-run）だけ返します。" +
+      "必要なスコープ: files.write（発行）/ items.read・items.update（追加）。",
+    inputSchema: {
+      item_id: z.number().int().min(1).describe("画像を追加する商品ID。"),
+      stage: z.enum(["issue_upload_urls", "add_uploaded_images"]).optional()
+        .describe("issue_upload_urls=アップロード先発行（既定）、add_uploaded_images=送信済みfile_idの商品への追加。"),
+      content_types: z.array(z.enum(["image/gif", "image/jpeg", "image/png"])).min(1).max(20).optional()
+        .describe("発行する画像の形式一覧（issue_upload_urls時に必須、最大20件）。"),
+      file_ids: z.array(z.string().min(1).max(1024)).min(1).max(20).optional()
+        .describe("送信済みfile_id一覧（add_uploaded_images時に必須、最大20件、重複不可）。"),
+      confirm: z.boolean().optional().describe("trueのときだけ実際に発行・追加します。省略時はプレビューだけ返します。"), ...confirmProfileArg,
+    },
+    annotations: writeAnn,
+  }, async (args) => { try {
+    const stage = args.stage ?? "issue_upload_urls";
+    if (stage === "issue_upload_urls" && !args.content_types?.length) {
+      return err(new Error("stage=issue_upload_urls では content_types が必須です。"));
+    }
+    if (stage === "add_uploaded_images" && !args.file_ids?.length) {
+      return err(new Error("stage=add_uploaded_images では file_ids が必須です。先に stage=issue_upload_urls で発行し、ファイル送信を済ませてください。"));
+    }
+    if (args.file_ids && new Set(args.file_ids).size !== args.file_ids.length) {
+      return err(new Error("file_idsに重複があります。同じ画像を2回追加しないよう確認してください。"));
+    }
+    const count = stage === "issue_upload_urls" ? args.content_types!.length : args.file_ids!.length;
+    const workflow = [
+      "1. stage=issue_upload_urls でアップロード先と file_id を発行する",
+      "2. ファイル送信は利用者側で、各 upload_url へ upload_fields 全項目＋file を multipart/form-data で送信する（このツールはファイル自体を送信しません）",
+      "3. stage=add_uploaded_images で送信済み file_ids を商品へ追加する",
+    ];
+    if (!args.confirm) {
+      return ok({
+        dry_run: true, item_id: args.item_id, stage, count,
+        ...(stage === "issue_upload_urls" ? { content_types: args.content_types } : { file_id_lengths: args.file_ids!.map((f) => f.length) }),
+        workflow,
+        note: "プレビューです。実行するには confirm=true を指定してください。商品画像は最大20枚までです。",
+      });
+    }
+    const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
+    const results: Array<Record<string, unknown>> = [];
+    if (stage === "issue_upload_urls") {
+      for (const [index, contentType] of args.content_types!.entries()) {
+        try {
+          const result = await client.post("/api/files", { purpose: "item_image", content_type: contentType });
+          results.push({ index, content_type: contentType, ok: true, result });
+        } catch (ex) {
+          results.push({ index, content_type: contentType, ok: false, error: ex instanceof Error ? ex.message : String(ex) });
+        }
+      }
+    } else {
+      for (const [index, fileId] of args.file_ids!.entries()) {
+        try {
+          const result = await client.post(`/api/items/${args.item_id}/images`, { file_id: fileId });
+          results.push({ index, file_id_length: fileId.length, ok: true, result });
+        } catch (ex) {
+          results.push({ index, file_id_length: fileId.length, ok: false, error: ex instanceof Error ? ex.message : String(ex) });
+        }
+      }
+    }
+    const succeeded = results.filter((r) => r.ok).length;
+    const failed = results.length - succeeded;
+    const snapshot = creationSnapshot("bulk_add_item_images", String(args.item_id), { item_id: args.item_id, stage }, "delete_item_image",
+      stage === "issue_upload_urls"
+        ? "発行したアップロード先・file_idには期限があり、取り消しは不要です（使わなければ失効します）。"
+        : "戻す場合は、追加された各画像IDを指定して delete_item_image（危険操作・既定無効）で1件ずつ削除してください。");
+    return ok({
+      dry_run: false, item_id: args.item_id, stage, succeeded, failed, ...withUndo(snapshot),
+      partial_success: succeeded > 0 && failed > 0,
+      results,
+      workflow,
+      note: failed > 0
+        ? "失敗した分だけを再実行してください。成功分は巻き戻していません（発行済みアップロード先には期限があります）。"
+        : stage === "issue_upload_urls"
+          ? "発行完了です。次にファイル送信（利用者側）を行い、stage=add_uploaded_images で file_ids を追加してください。"
+          : "追加完了です。list_item_images で並び順を確認し、必要なら reorder_item_images で並び替えてください。",
+    });
+  } catch (e) { return err(e); } });
 
   // ---- 危険操作12件（v0.6.0、docs/design-dangerous-ops.md） ----
   // 共通: 現在状態を取得してプレビューを作り、confirm:true と
   // confirm_target_id の完全一致とグループ別フラグがそろったときだけ実行する。
   // 注文系の入出力は常にマスキングし、監査ログに対象ID以外を残さない。
   const dangerAnn = { readOnlyHint: false, destructiveHint: true, openWorldHint: true } as const;
+
+  /**
+   * Elicitation による実行直前確認（#47）。
+   * SDK（@modelcontextprotocol/sdk 1.32.2）の server.elicitInput（formモード）を使う。
+   * クライアントが elicitation capability を宣言していない場合は null（従来の
+   * confirm_target_id 一致のみで実行）。宣言している場合は、利用者が対象IDを
+   * 再入力し「取り消し可否を理解した」にチェックするまで実行しない（fail-closed）。
+   * 誤動作するクライアント向けに BASE_MCP_DISABLE_ELICITATION=1 で無効化できる。
+   */
+  const elicitDangerConfirmation = async (tool: string, targetId: string, undoable: boolean): Promise<string | null> => {
+    if (process.env.BASE_MCP_DISABLE_ELICITATION === "1") return null;
+    const capabilities = server.server.getClientCapabilities();
+    if (!capabilities?.elicitation) return null;
+    let result;
+    try {
+      result = await server.server.elicitInput({
+        mode: "form",
+        message:
+          `危険操作 ${tool}（対象ID: ${targetId}、プロファイル: ${activeProfile}）を実行します。` +
+          (undoable ? "この操作は後から戻せます。" : "この操作は取り消せません（undo不可）。") +
+          "対象IDを再入力して確認してください。",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            confirm_target_id: {
+              type: "string",
+              title: "対象IDの再入力",
+              description: `"${targetId}" と正確に入力してください`,
+            },
+            acknowledged: {
+              type: "boolean",
+              title: undoable ? "内容を確認した" : "取り消せないことを理解した",
+              default: false,
+            },
+          },
+          required: ["confirm_target_id", "acknowledged"],
+        },
+      });
+    } catch (e) {
+      return (
+        `実行しませんでした。Elicitation確認でエラーが発生しました: ${e instanceof Error ? e.message : String(e)}。` +
+        "クライアント側のElicitation実装に問題がある場合は、環境変数 BASE_MCP_DISABLE_ELICITATION=1 で無効化できます" +
+        "（その場合も confirm_target_id の一致確認は必須のままです）。"
+      );
+    }
+    if (result.action !== "accept") {
+      return "実行しませんでした。Elicitation確認で承認されませんでした（キャンセル／拒否）。";
+    }
+    const content = result.content ?? {};
+    if (content.confirm_target_id !== targetId || content.acknowledged !== true) {
+      return (
+        `実行しませんでした。Elicitation確認の入力が一致しません。` +
+        `対象ID "${targetId}" の正確な再入力と確認チェックの両方が必要です。`
+      );
+    }
+    return null;
+  };
   const runDangerous = async (opts: {
     group: DangerGroup;
     tool: string;
     targetId: string;
     confirm?: boolean;
     confirmTargetId?: string;
+    confirmProfile?: string;
     preview: Record<string, unknown>;
     execute: () => Promise<unknown>;
     noBodyNote?: string;
   }) => {
+    // 書き込み前スナップショット（#48）: 現在状態（マスキング済み）と undo 可否を常時添える。
+    const snapshot = dangerousSnapshot(
+      opts.tool, opts.targetId, opts.preview.current, String(opts.preview.reversibility ?? "不可"),
+    );
     const preview = {
       tool: opts.tool,
       group: DANGER_GROUP_LABEL[opts.group],
       target_id: opts.targetId,
+      active_profile: activeProfile,
       required_env: ["BASE_MCP_ENABLE_WRITE=1", `${DANGER_GROUP_ENV[opts.group]}=1`],
       required_confirm_target_id: opts.targetId,
+      ...(profilesConfigured(process.env) ? { required_confirm_profile: activeProfile } : {}),
       ...opts.preview,
+      snapshot,
+      undo_instructions: snapshot.undo_instructions,
     };
     if (!opts.confirm) {
       return ok({ dry_run: true, executed: false, ...preview });
     }
-    const blocked = dangerGate(opts.group, process.env.BASE_MCP_ENABLE_WRITE === "1", process.env, opts.targetId, opts.confirmTargetId);
+    const blocked = dangerGate(opts.group, process.env.BASE_MCP_ENABLE_WRITE === "1", process.env, opts.targetId, opts.confirmTargetId)
+      ?? profileGateError(opts.confirmProfile);
     if (blocked) {
       return ok({ dry_run: false, executed: false, blocked_reason: blocked, ...preview });
+    }
+    // Elicitation（#47）: クライアントが対応していれば、実行直前に利用者本人へ
+    // 対象IDの再入力を求める。非対応クライアントでは従来の confirm_target_id のみで進む。
+    const elicitationBlocked = await elicitDangerConfirmation(opts.tool, opts.targetId, snapshot.undoable);
+    if (elicitationBlocked) {
+      return ok({ dry_run: false, executed: false, blocked_reason: elicitationBlocked, ...preview });
     }
     try {
       const result = await opts.execute();
@@ -1134,6 +1552,9 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
         executed: true,
         tool: opts.tool,
         target_id: opts.targetId,
+        active_profile: activeProfile,
+        snapshot,
+        undo_instructions: snapshot.undo_instructions,
         ...(noBody
           ? { note: opts.noBodyNote ?? "成功しました（レスポンス本文なし）。同じリクエストを再送せず、対象を取得して状態を確認してください。" }
           : { result }),
@@ -1159,6 +1580,7 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
   const confirmArgs = {
     confirm: z.boolean().optional().describe("trueで実行。省略・falseはプレビュー（dry-run）"),
     confirm_target_id: z.string().optional().describe("対象IDの明示一致確認。プレビューの required_confirm_target_id を正確に再入力"),
+    ...confirmProfileArg,
   };
 
   const unwrap = (data: unknown, key: string): Record<string, unknown> | undefined => {
@@ -1203,11 +1625,11 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     description: dangerDesc("delete", "商品を削除します。種類・画像・カテゴリ付けも失われます。", "不可（復元できません）", "items.read / items.delete"),
     annotations: dangerAnn,
     inputSchema: { item_id: z.number().int().positive(), ...confirmArgs },
-  }, async ({ item_id, confirm, confirm_target_id }) => {
+  }, async ({ item_id, confirm, confirm_target_id, confirm_profile }) => {
     const { item } = await fetchItemRaw(item_id);
     if (!item) throw new Error(`商品が見つかりません: item_id=${item_id}`);
     return runDangerous({
-      group: "delete", tool: "delete_item", targetId: String(item_id), confirm, confirmTargetId: confirm_target_id,
+      group: "delete", tool: "delete_item", targetId: String(item_id), confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: { id: item.id, title: item.title ?? item.name, visible: item.visible, price: item.price, stock: item.stock,
           variations: Array.isArray(item.variations) ? item.variations.length : undefined,
@@ -1225,11 +1647,11 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     description: dangerDesc("publish", "商品の公開状態を切り替えます。公開するとショップに表示され購入可能になります。", "可（再切替で戻せます）", "items.read / items.publish"),
     annotations: dangerAnn,
     inputSchema: { item_id: z.number().int().positive(), visible: z.boolean().describe("trueで公開、falseで非公開"), ...confirmArgs },
-  }, async ({ item_id, visible, confirm, confirm_target_id }) => {
+  }, async ({ item_id, visible, confirm, confirm_target_id, confirm_profile }) => {
     const { item } = await fetchItemRaw(item_id);
     if (!item) throw new Error(`商品が見つかりません: item_id=${item_id}`);
     return runDangerous({
-      group: "publish", tool: "set_item_visibility", targetId: String(item_id), confirm, confirmTargetId: confirm_target_id,
+      group: "publish", tool: "set_item_visibility", targetId: String(item_id), confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: { id: item.id, title: item.title ?? item.name, visible: item.visible },
         proposed: { visible },
@@ -1246,11 +1668,11 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     description: dangerDesc("delete", "カテゴリを削除します。付けられていた商品との関連も外れます。", "不可（カテゴリ自体は復元できません）", "items.read / item_categories.write"),
     annotations: dangerAnn,
     inputSchema: { category_id: z.number().int().positive(), ...confirmArgs },
-  }, async ({ category_id, confirm, confirm_target_id }) => {
+  }, async ({ category_id, confirm, confirm_target_id, confirm_profile }) => {
     const { category } = await fetchCategoryRaw(category_id);
     if (!category) throw new Error(`カテゴリが見つかりません: category_id=${category_id}`);
     return runDangerous({
-      group: "delete", tool: "delete_category", targetId: String(category_id), confirm, confirmTargetId: confirm_target_id,
+      group: "delete", tool: "delete_category", targetId: String(category_id), confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: { id: category.id, name: category.name },
         impact: ["カテゴリが削除され、商品との関連も外れます。商品自体は削除されません"],
@@ -1265,12 +1687,12 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     description: dangerDesc("delete", "商品の種類（色・サイズ等）を削除します。その種類の在庫も失われます。", "不可", "items.read / items.update"),
     annotations: dangerAnn,
     inputSchema: { item_id: z.number().int().positive(), variation_id: z.number().int().positive(), ...confirmArgs },
-  }, async ({ item_id, variation_id, confirm, confirm_target_id }) => {
+  }, async ({ item_id, variation_id, confirm, confirm_target_id, confirm_profile }) => {
     const data = (await client.get(`/api/items/${item_id}/variations`)) as { variations?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
     const variation = (Array.isArray(data) ? data : data.variations ?? []).find((v) => Number(v.id) === variation_id);
     if (!variation) throw new Error(`種類が見つかりません: item_id=${item_id}, variation_id=${variation_id}`);
     return runDangerous({
-      group: "delete", tool: "delete_variation", targetId: `${item_id}:${variation_id}`, confirm, confirmTargetId: confirm_target_id,
+      group: "delete", tool: "delete_variation", targetId: `${item_id}:${variation_id}`, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: { item_id, variation_id, name: variation.name, stock: variation.stock },
         impact: ["種類とその在庫が削除され、復元できません"],
@@ -1285,12 +1707,12 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     description: dangerDesc("delete", "商品画像を削除します。", "不可（再アップロードが必要です）", "items.read / items.update"),
     annotations: dangerAnn,
     inputSchema: { item_id: z.number().int().positive(), image_id: z.number().int().positive(), ...confirmArgs },
-  }, async ({ item_id, image_id, confirm, confirm_target_id }) => {
+  }, async ({ item_id, image_id, confirm, confirm_target_id, confirm_profile }) => {
     const data = (await client.get(`/api/items/${item_id}/images`)) as { images?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
     const image = (Array.isArray(data) ? data : data.images ?? []).find((i) => Number(i.id) === image_id);
     if (!image) throw new Error(`画像が見つかりません: item_id=${item_id}, image_id=${image_id}`);
     return runDangerous({
-      group: "delete", tool: "delete_item_image", targetId: `${item_id}:${image_id}`, confirm, confirmTargetId: confirm_target_id,
+      group: "delete", tool: "delete_item_image", targetId: `${item_id}:${image_id}`, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: { item_id, image_id, url: image.url },
         impact: ["画像が削除されます。戻すには再アップロードが必要です"],
@@ -1305,7 +1727,7 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     description: dangerDesc("delete", "カテゴリから商品を外します。商品自体は削除されません。", "可（add_item_to_category で戻せます）", "items.read / items.update"),
     annotations: dangerAnn,
     inputSchema: { category_id: z.number().int().positive(), item_id: z.number().int().positive(), ...confirmArgs },
-  }, async ({ category_id, item_id, confirm, confirm_target_id }) => {
+  }, async ({ category_id, item_id, confirm, confirm_target_id, confirm_profile }) => {
     const { category } = await fetchCategoryRaw(category_id);
     if (!category) throw new Error(`カテゴリが見つかりません: category_id=${category_id}`);
     const { item } = await fetchItemRaw(item_id);
@@ -1313,7 +1735,7 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     const cats = (Array.isArray(item.categories) ? item.categories : []) as Array<Record<string, unknown>>;
     const member = cats.some((c) => Number(c.id) === category_id);
     return runDangerous({
-      group: "delete", tool: "remove_item_from_category", targetId: `${category_id}:${item_id}`, confirm, confirmTargetId: confirm_target_id,
+      group: "delete", tool: "remove_item_from_category", targetId: `${category_id}:${item_id}`, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: { category_id, category_name: category.name, item_id, item_title: item.title ?? item.name, member },
         impact: [member ? "商品がこのカテゴリから外れます（商品自体は残ります）" : "商品はこのカテゴリに付いていません（実行しても変化しない可能性があります）"],
@@ -1335,12 +1757,12 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
       comment: z.string().max(1000).optional(),
       ...confirmArgs,
     },
-  }, async ({ unique_key, order_line_ids, delivery_company_id, tracking_number, comment, confirm, confirm_target_id }) => {
+  }, async ({ unique_key, order_line_ids, delivery_company_id, tracking_number, comment, confirm, confirm_target_id, confirm_profile }) => {
     const { order } = await fetchOrderRaw(unique_key);
     if (!order) throw new Error(`注文が見つかりません: unique_key=${unique_key}`);
     requireOrderLines(order, order_line_ids);
     return runDangerous({
-      group: "dispatch_cancel", tool: "dispatch_order", targetId: unique_key, confirm, confirmTargetId: confirm_target_id,
+      group: "dispatch_cancel", tool: "dispatch_order", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: orderPreview(order, order_line_ids),
         proposed: { order_line_ids, delivery_company_id: delivery_company_id ?? null,
@@ -1370,12 +1792,12 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
       order_line_ids: z.array(z.number().int().positive()).min(1).describe("キャンセルする注文明細ID（1件以上）"),
       ...confirmArgs,
     },
-  }, async ({ unique_key, order_line_ids, confirm, confirm_target_id }) => {
+  }, async ({ unique_key, order_line_ids, confirm, confirm_target_id, confirm_profile }) => {
     const { order } = await fetchOrderRaw(unique_key);
     if (!order) throw new Error(`注文が見つかりません: unique_key=${unique_key}`);
     requireOrderLines(order, order_line_ids);
     return runDangerous({
-      group: "dispatch_cancel", tool: "cancel_order", targetId: unique_key, confirm, confirmTargetId: confirm_target_id,
+      group: "dispatch_cancel", tool: "cancel_order", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: orderPreview(order, order_line_ids),
         proposed: { order_line_ids },
@@ -1415,7 +1837,7 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
       }),
       ...confirmArgs,
     },
-  }, async ({ unique_key, lines, shipping_lines, amounts, confirm, confirm_target_id }) => {
+  }, async ({ unique_key, lines, shipping_lines, amounts, confirm, confirm_target_id, confirm_profile }) => {
     const { order } = await fetchOrderRaw(unique_key);
     if (!order) throw new Error(`注文が見つかりません: unique_key=${unique_key}`);
     const currentIds = orderLines(order).map((l) => Number(l.id)).sort((a, b) => a - b);
@@ -1426,7 +1848,7 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     const proposedSubtotal = lines.reduce((sum, l) => sum + l.price * l.amount + l.shipping_fee +
       l.options.reduce((s2, o) => s2 + o.price * l.amount, 0), 0);
     return runDangerous({
-      group: "order_personal_update", tool: "update_order_amounts", targetId: unique_key, confirm, confirmTargetId: confirm_target_id,
+      group: "order_personal_update", tool: "update_order_amounts", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: orderPreview(order),
         proposed: { lines, shipping_lines, amounts, proposed_lines_subtotal: proposedSubtotal },
@@ -1451,11 +1873,11 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
       mail_address: z.string().email().max(255),
       ...confirmArgs,
     },
-  }, async ({ unique_key, mail_address, confirm, confirm_target_id }) => {
+  }, async ({ unique_key, mail_address, confirm, confirm_target_id, confirm_profile }) => {
     const { order } = await fetchOrderRaw(unique_key);
     if (!order) throw new Error(`注文が見つかりません: unique_key=${unique_key}`);
     return runDangerous({
-      group: "order_personal_update", tool: "update_order_customer_email", targetId: unique_key, confirm, confirmTargetId: confirm_target_id,
+      group: "order_personal_update", tool: "update_order_customer_email", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: orderPreview(order),
         proposed: maskPersonalInfo({ mail_address }),
@@ -1485,7 +1907,7 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
       tel: z.string().min(1),
       ...confirmArgs,
     },
-  }, async ({ unique_key, name_first, name_last, zip_code, prefecture, address, address2, tel, confirm, confirm_target_id }) => {
+  }, async ({ unique_key, name_first, name_last, zip_code, prefecture, address, address2, tel, confirm, confirm_target_id, confirm_profile }) => {
     const { order } = await fetchOrderRaw(unique_key);
     if (!order) throw new Error(`注文が見つかりません: unique_key=${unique_key}`);
     const body = {
@@ -1493,7 +1915,7 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
       address: { zip_code, prefecture, address, address2, tel },
     };
     return runDangerous({
-      group: "order_personal_update", tool: "update_order_shipping_address", targetId: unique_key, confirm, confirmTargetId: confirm_target_id,
+      group: "order_personal_update", tool: "update_order_shipping_address", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: orderPreview(order),
         proposed: maskPersonalInfo(body),
@@ -1518,12 +1940,12 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
       delivery_time_zone: z.string().regex(/^\d{4}$/).nullable().optional().describe("例: 1214。nullで解除"),
       ...confirmArgs,
     },
-  }, async ({ unique_key, delivery_date, delivery_time_zone, confirm, confirm_target_id }) => {
+  }, async ({ unique_key, delivery_date, delivery_time_zone, confirm, confirm_target_id, confirm_profile }) => {
     const { order } = await fetchOrderRaw(unique_key);
     if (!order) throw new Error(`注文が見つかりません: unique_key=${unique_key}`);
     const body = { delivery_date: delivery_date ?? null, delivery_time_zone: delivery_time_zone ?? null };
     return runDangerous({
-      group: "order_personal_update", tool: "update_order_delivery_datetime", targetId: unique_key, confirm, confirmTargetId: confirm_target_id,
+      group: "order_personal_update", tool: "update_order_delivery_datetime", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: { ...orderPreview(order), delivery_date: order.delivery_date ?? null, delivery_time_zone: order.delivery_time_zone ?? null },
         proposed: body,
@@ -1535,6 +1957,125 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
         return res === undefined || res === null ? res : maskPersonalInfo(res);
       },
       noBodyNote: noBodyOrderNote,
+    });
+  });
+
+  // ---- マルチショッププロファイル（#50） ----
+  server.registerTool("list_shop_profiles", {
+    title: "ショッププロファイル一覧",
+    description:
+      "定義済みショッププロファイル（名前→トークンの環境変数名）と現在の操作対象を一覧します。トークンの値は返しません（有無のみ）。" +
+      "定義は環境変数 BASE_MCP_PROFILES=\"main=BASE_ACCESS_TOKEN,sub=BASE_MCP_TOKEN_SUB\" 形式、または既存の BASE_MCP_SHOPS（トークンは BASE_MCP_TOKEN_<名前大文字>）です。" +
+      "未定義時は既定トークンの default のみです。書き込み前に、意図したショップが active か必ず確認してください。",
+    inputSchema: {},
+    annotations: readOnly,
+  }, async () => {
+    try {
+      return ok({
+        active_profile: activeProfile,
+        mock_mode: mockMode,
+        profiles: describeShopProfiles(process.env, activeProfile),
+        note: "プロファイル切替は switch_shop_profile（confirm必須）で行います。プロファイル定義時は、書き込み実行に confirm_profile への現在プロファイル名の明示一致が必須です（誤爆防止）。",
+      });
+    } catch (e) { return err(e); }
+  });
+
+  server.registerTool("switch_shop_profile", {
+    title: "ショッププロファイル切替",
+    description:
+      "操作対象ショップ（プロファイル）を切り替えます。以後の全ツール（読み取り・書き込み・Resources）が切替先ショップに対して実行されます。" +
+      "【注意】切替を忘れると、意図しないショップへ書き込む事故につながります。confirm=true を指定しない限りプレビューだけ返し、切り替えません。" +
+      "プロファイル定義時は書き込み実行に confirm_profile の明示一致も必須です。トークンの値は返しません。",
+    inputSchema: {
+      profile: z.string().min(1).max(64).describe("切替先プロファイル名。list_shop_profiles で確認できます。default で既定トークンへ戻ります。"),
+      confirm: z.boolean().optional().describe("trueのときだけ実際に切り替えます。省略時はプレビューだけ返します。"),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  }, async (args) => {
+    try {
+      const target = findShopProfile(process.env, args.profile);
+      if (!target) {
+        const names = allShopProfiles(process.env).map((p) => p.name).join(", ");
+        return err(new Error(`プロファイル "${args.profile}" は定義されていません。定義済み: ${names}。BASE_MCP_PROFILES か BASE_MCP_SHOPS で定義してください。`));
+      }
+      const tokenPresent = Boolean(process.env[target.tokenEnv]?.trim());
+      if (!args.confirm) {
+        return ok({
+          dry_run: true,
+          current_profile: activeProfile,
+          target_profile: target.name,
+          token_env: target.tokenEnv,
+          token_present: tokenPresent,
+          warning: "切り替えると以後の全ツールが切替先ショップを対象にします。実行するには confirm=true を指定してください。",
+        });
+      }
+      if (target.name === "default" && target.source === "default") {
+        client = initialClient;
+      } else {
+        const token = process.env[target.tokenEnv];
+        if (!token) {
+          return err(new Error(`プロファイル "${target.name}" のトークンが未設定です。環境変数 ${target.tokenEnv} を設定してください。切替は行っていません。`));
+        }
+        client = clientFactory(token);
+      }
+      const previous = activeProfile;
+      activeProfile = target.name;
+      return ok({
+        dry_run: false,
+        previous_profile: previous,
+        active_profile: activeProfile,
+        warning: `操作対象を "${activeProfile}" に切り替えました。以後の書き込みはこのショップへ実行されます。書き込み時は confirm_profile="${activeProfile}" の明示が必要です。`,
+      });
+    } catch (e) { return err(e); }
+  });
+
+  // ---- MCP Resources（#47、読み取りのみ・個人情報なし） ----
+  const resourceJson = (uri: string, data: unknown) => ({
+    contents: [{ uri, mimeType: "application/json", text: JSON.stringify(data) }],
+  });
+  server.registerResource("shop", "base://shop", {
+    title: "ショップ情報",
+    description: "現在のプロファイルのショップ名・公開URL（読み取りのみ）。アカウントのメールアドレス等の個人情報は含みません。必要なスコープ: user.read。",
+    mimeType: "application/json",
+  }, async (uri) => {
+    const data = await client.get<{ shop?: { name?: string; url?: string } }>("/api/user");
+    return resourceJson(uri.href, {
+      resource: "base://shop", active_profile: activeProfile, mock_mode: mockMode,
+      shop: { name: data.shop?.name ?? null, url: data.shop?.url ?? null },
+    });
+  });
+  server.registerResource("items", "base://items", {
+    title: "商品一覧（軽量）",
+    description: "現在のプロファイルの商品一覧（最大100件、説明文・画像等を落とした軽量版、読み取りのみ）。必要なスコープ: items.read。",
+    mimeType: "application/json",
+  }, async (uri) => {
+    const items = await client.get("/api/items", { limit: 100, offset: 0 });
+    return resourceJson(uri.href, {
+      resource: "base://items", active_profile: activeProfile, mock_mode: mockMode,
+      items: compactValue(items),
+    });
+  });
+  server.registerResource("categories", "base://categories", {
+    title: "カテゴリ一覧",
+    description: "現在のプロファイルのカテゴリ一覧（読み取りのみ）。必要なスコープ: items.read。",
+    mimeType: "application/json",
+  }, async (uri) => {
+    const categories = await client.get("/api/item_categories");
+    return resourceJson(uri.href, {
+      resource: "base://categories", active_profile: activeProfile, mock_mode: mockMode, categories,
+    });
+  });
+  server.registerResource("item", new ResourceTemplate("base://items/{item_id}", { list: undefined }), {
+    title: "商品詳細（軽量）",
+    description: "商品ID指定の商品詳細（軽量版、読み取りのみ）。例: base://items/101。必要なスコープ: items.read。",
+    mimeType: "application/json",
+  }, async (uri, variables) => {
+    const itemId = String(variables.item_id ?? "");
+    if (!/^\d+$/.test(itemId)) throw new Error(`item_id が不正です: "${itemId}"。数字の商品IDを指定してください。`);
+    const item = await client.get(`/api/items/${itemId}`);
+    return resourceJson(uri.href, {
+      resource: `base://items/${itemId}`, active_profile: activeProfile, mock_mode: mockMode,
+      item: compactValue(item),
     });
   });
 

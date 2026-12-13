@@ -254,15 +254,22 @@ interface OrderCustomerLike extends OrderSummaryLike {
   customer?: { mail_address?: string | null } | null;
 }
 
+interface CustomerAggregate {
+  orders: number;
+  total: number;
+  last: string;
+}
+
 /**
- * リピーター分析。メールアドレスは呼び出し側でハッシュ化した値だけを渡すこと。
- * ここではハッシュをキーに集計し、生の個人情報を一切返さない。
+ * 顧客単位の集計（customer_insights / dormant_customers 共通）。
+ * キャンセル注文とメールアドレスが取れない注文は除外し、キーはハッシュ化IDのみ。
+ * 生の個人情報は集計結果に残さない。
  */
-export function analyzeCustomers(
+function aggregateCustomers(
   orders: OrderCustomerLike[],
   hashFn: (mail: string) => string,
-): CustomerInsights {
-  const byHash = new Map<string, { orders: number; total: number; last: string }>();
+): { byHash: Map<string, CustomerAggregate>; identified: number } {
+  const byHash = new Map<string, CustomerAggregate>();
   let identified = 0;
   for (const o of orders) {
     if (o.status === "cancelled") continue;
@@ -276,6 +283,18 @@ export function analyzeCustomers(
     if (o.ordered_at > cur.last) cur.last = o.ordered_at;
     byHash.set(h, cur);
   }
+  return { byHash, identified };
+}
+
+/**
+ * リピーター分析。メールアドレスは呼び出し側でハッシュ化した値だけを渡すこと。
+ * ここではハッシュをキーに集計し、生の個人情報を一切返さない。
+ */
+export function analyzeCustomers(
+  orders: OrderCustomerLike[],
+  hashFn: (mail: string) => string,
+): CustomerInsights {
+  const { byHash, identified } = aggregateCustomers(orders, hashFn);
   const repeat = [...byHash.values()].filter((c) => c.orders >= 2);
   return {
     order_count: orders.filter((o) => o.status !== "cancelled").length,
@@ -294,6 +313,73 @@ export function analyzeCustomers(
         last_ordered_at: c.last,
       })),
     note: "顧客はハッシュ化IDでのみ表示します。氏名・住所・メールアドレスそのものは返しません。",
+  };
+}
+
+export interface DormantCustomer {
+  /** ハッシュ化IDのみ（氏名・住所・メールアドレスそのものは含めない）。 */
+  customer_hash: string;
+  orders: number;
+  total_sales: number;
+  last_ordered_at: string;
+  /** 最終購入日（JST）から基準日までの経過日数。 */
+  days_since_last_order: number;
+}
+
+export interface DormantCustomers {
+  threshold_days: number;
+  /** 基準日（JST、YYYY-MM-DD）。 */
+  as_of_date: string;
+  order_count: number;
+  identified_orders: number;
+  unique_customers: number;
+  dormant_count: number;
+  /** 経過日数の長い順（同点は累計金額の大きい順）。 */
+  customers: DormantCustomer[];
+  note: string;
+}
+
+/**
+ * 休眠顧客抽出。最終購入からの経過日数が thresholdDays 以上の顧客を、
+ * ハッシュ化IDのみで返す（customer_insights と同じ集計を再利用）。
+ * 取得範囲の外にある古い購入は見えないため、呼び出し側で期間指定に注意すること。
+ */
+export function findDormantCustomers(
+  orders: OrderCustomerLike[],
+  hashFn: (mail: string) => string,
+  thresholdDays: number,
+  now: Date = new Date(),
+  limit = 50,
+  minOrders = 1,
+): DormantCustomers {
+  const { byHash, identified } = aggregateCustomers(orders, hashFn);
+  const asOf = jstDate(now.toISOString());
+  const all = [...byHash.entries()]
+    .filter(([, c]) => c.orders >= minOrders)
+    .map(([customer_hash, c]) => ({
+      customer_hash,
+      orders: c.orders,
+      total_sales: c.total,
+      last_ordered_at: c.last,
+      days_since_last_order: Math.max(
+        0,
+        Math.round((Date.parse(asOf) - Date.parse(jstDate(c.last))) / 86_400_000),
+      ),
+    }))
+    .filter((c) => c.days_since_last_order >= thresholdDays)
+    .sort((a, b) => b.days_since_last_order - a.days_since_last_order || b.total_sales - a.total_sales);
+  return {
+    threshold_days: thresholdDays,
+    as_of_date: asOf,
+    order_count: orders.filter((o) => o.status !== "cancelled").length,
+    identified_orders: identified,
+    unique_customers: byHash.size,
+    dormant_count: all.length,
+    customers: all.slice(0, limit),
+    note:
+      "顧客はハッシュ化IDでのみ表示します。氏名・住所・メールアドレスそのものは返しません。" +
+      "取得した注文範囲の外にある購入は見えないため、閾値より十分に古い ordered_from_date を指定してください" +
+      "（範囲省略時は直近3ヶ月が対象で、それより前の最終購入は抽出できません）。",
   };
 }
 
