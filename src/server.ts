@@ -58,7 +58,7 @@ import {
 } from "./snapshot.js";
 
 export const SERVER_NAME = "base-mcp-jp";
-export const SERVER_VERSION = "0.25.0";
+export const SERVER_VERSION = "0.26.0";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -2167,7 +2167,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     description: "やりたいことを日本語で渡すと、使うべきツールの候補を順に返します。ツール選択に迷ったら最初に使ってください。API呼び出しはしません。",
     inputSchema: { query: z.string().min(1).max(500).describe("やりたいこと。例: 今月の売上と在庫状況を分析して") },
     annotations: readOnly,
-  }, async (args) => ok(envelope({ query: args.query, recommended_tools: recommendTools(args.query) })));
+  }, async (args) => ok(envelope({ query: args.query, recommended_tools: recommendTools(args.query).filter((n)=>toolProfile.profile==="all"||isToolAllowed(n,toolProfile,{readOnlyHint:!["bulk_update_stock","adjust_stock","update_stock","clone_item_draft","create_item_draft"].includes(n)})) })));
 
   server.registerTool("server_metrics", {
     title: "可観測性メトリクス",
@@ -2214,7 +2214,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
 
 
   // ---- v0.13.0 候補101〜110 読み取り専用分析 ----
-  const itemTool=(name:string,title:string,desc:string,fn:(items:any[])=>unknown)=>server.registerTool(name,{title,description:desc+" 読み取りのみ。必要なスコープ: items.read。",inputSchema:{},annotations:readOnly},async()=>{try{const items=await fetchItems(pinnedClient(),500);return ok(envelope(fn(items as any[]),{active_profile:pinnedProfile(),items_scanned_max:500}));}catch(e){return err(e);}});
+  const itemTool=(name:string,title:string,desc:string,fn:(items:any[])=>unknown)=>server.registerTool(name,{title,description:desc+" 読み取りのみ。必要なスコープ: items.read。",inputSchema:{},annotations:readOnly},async()=>{try{const items=await fetchItems(pinnedClient(),500);return ok(envelope(fn(items as any[]),{active_profile:pinnedProfile(),items_scanned:items.length,items_scanned_max:500,items_truncated_possible:items.length>=500}));}catch(e){return err(e);}});
   itemTool("item_data_quality","商品データ品質点検","商品名・価格・説明・画像の欠落と公開中在庫切れを点検します。",itemDataQuality);
   itemTool("inventory_valuation","在庫評価額","在庫数×販売価格の評価額と上位商品を返します（原価ではありません）。",inventoryValuation);
   itemTool("duplicate_items","重複商品検出","商品名の表記ゆれを正規化して重複候補を検出します。",duplicateItems);

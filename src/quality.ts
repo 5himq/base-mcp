@@ -90,6 +90,16 @@ const TOOL_HINTS: Array<[RegExp, string[]]> = [
   [/入荷|在庫.*(増|減|調整)/, ["adjust_stock", "update_stock", "low_stock_items"]],
   [/最新.*(取得|状態)|キャッシュ/, ["clear_cache", "shop_overview"]],
   [/顧客|リピート/, ["customer_insights", "dormant_customers"]],
+  [/需要予測|発注.*(量|数)|欠品.*予測/, ["demand_forecast_plan", "reorder_suggestions"]],
+  [/価格階段|価格帯.*設計|松竹梅/, ["price_ladder_plan", "assortment_gap_plan"]],
+  [/LTV|生涯価値|上位顧客.*集中/, ["customer_ltv_plan", "revenue_concentration_plan"]],
+  [/季節|ピーク月/, ["seasonal_item_plan", "seasonal_forecast"]],
+  [/SLA|発送.*(日数|遅れ|所要)/, ["fulfillment_sla_plan", "fulfillment_aging"]],
+  [/損益分岐|キャンペーン.*費用/, ["campaign_roi_plan"]],
+  [/送料無料.*ライン|無料ライン/, ["free_shipping_threshold_plan"]],
+  [/作業キュー|優先順位.*作業|今日.*やること/, ["work_queue_plan"]],
+  [/セット販売|同時購入|バンドル/, ["bundle_candidate_plan"]],
+  [/発売準備|公開.*準備.*チェック/, ["launch_readiness_checklist"]],
 ];
 export function recommendTools(query: string): string[] {
   const out: string[] = [];

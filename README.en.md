@@ -11,7 +11,7 @@ An MCP (Model Context Protocol) server that lets AI assistants such as Claude De
 - **Write tools are opt-in and two-step**: every write requires `BASE_MCP_ENABLE_WRITE=1` (or `true`) plus `confirm: true`; otherwise it returns a dry-run preview only. Writes are never auto-retried (only GET and order search are); a failed write is reported as outcome-unknown so you check state before resending. Notifications (`notify_*`) also require `confirm: true` plus `dry_run: false`, with mentions disabled. Item creation is fixed to non-public drafts. Dangerous operations (deletion, visibility toggle, dispatch, cancellation, personal-data updates) are disabled by default and require a per-group flag plus `confirm: true` plus exact target-ID re-entry (`confirm_target_id`), with an audit log containing target IDs only.
 - **Local analytics the API does not provide**: sales summaries, best sellers / dead stock, category and campaign reports, seasonality, repeat-customer insights (hashed IDs only), and Slack/Discord notifications.
 
-## Tools (v0.25.0, 138 tools + 8 prompts + 4 resources)
+## Tools (v0.26.0, 138 tools + 8 prompts + 4 resources)
 
 - Read: `get_shop` (account email hidden by default), `shop_overview`, `recommend_tools`, `server_metrics`, `setup_diagnosis`, `list_items`, `get_item`, `list_categories`, `search_orders`, `get_order`, `list_item_images`, `list_item_variations`, `get_category`, `list_delivery_companies`
 - Analytics v0.14.0: `order_value_distribution`, `shipping_fee_analysis`, `order_item_count_distribution`, `variation_imbalance`, `stock_concentration`, `description_length_distribution`
@@ -50,6 +50,6 @@ Japanese documentation: [README.md](README.md). License: MIT.
 - Practical v0.21.0: `reorder_suggestions`, `slow_moving_items`, `export_orders_masked`, `bulk_price_adjust_preview`, `item_health_check`, `duplicate_variation_names`
 - Practical v0.22.0: `packing_slips_masked`, `sales_goal_gap`, `price_change_simulator`, `stock_allocation_plan`, `catalog_backup_manifest`, `item_copy_fix_preview`
 - Practical v0.23.0: `operations_calendar_plan`, `bundle_candidate_plan`, `repeat_interval_plan`, `markdown_clearance_plan`, `launch_readiness_checklist`, `shipping_capacity_plan`
-- Practical v0.25.0: `demand_forecast_plan`, `price_ladder_plan`, `customer_ltv_plan`, `seasonal_item_plan`, `revenue_concentration_plan`, `fulfillment_sla_plan`
+- Practical v0.26.0: `demand_forecast_plan`, `price_ladder_plan`, `customer_ltv_plan`, `seasonal_item_plan`, `revenue_concentration_plan`, `fulfillment_sla_plan`
 - Practical v0.24.0: `campaign_roi_plan`, `free_shipping_threshold_plan`, `assortment_gap_plan`, `inventory_turnover_plan`, `cohort_retention_plan`, `work_queue_plan`
 - Practical v0.21.0: `stocktake_sheet`, `duplicate_identifiers`, `uncategorized_items`, `price_outliers`, `variation_stock_gaps`, `safe_write_plan` / `sold_out_visible_items` / `zero_price_items` / `empty_categories` / `variation_price_spread` / `hidden_with_stock` / `dispatch_checklist`

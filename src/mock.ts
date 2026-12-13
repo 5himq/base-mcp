@@ -48,7 +48,7 @@ const mockCategories = [
 
 const mockOrders = [
   {
-    unique_key: "MOCKORDER001", status: "ordered", ordered_at: "2026-12-10T15:30:00Z", item_count: 2,
+    unique_key: "MOCKORDER001", status: "ordered", total: 3500, customer_id_hash: "mock-hash-1", dispatched_at: "2026-12-11T15:30:00Z", items: [{ item_id: 101, price: 1500, quantity: 2 }], ordered_at: "2026-12-10T15:30:00Z", item_count: 2,
     amounts: { subtotal: 3000, shipping_fee: 500, total: 3500, coupon_discount: { amount: 0 }, coin_discount: { amount: 0 } },
     via: "default", referrer: null, delivery: { dispatched_at: null }, payment: { method: "creditcard" },
     // 個人情報は架空値。マスキング動作の確認用。

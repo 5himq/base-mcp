@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.26.0 (2026-12-13)
+- 候補235〜240: 業務別プロファイル割当漏れ19件是正、recommend_toolsヒント追加とプロファイル外推奨の除外、商品走査の切り捨て可能性明示、check-docsへプロファイル網羅検査追加、モック注文へ集計用フィールド追加（新規ツールなし、計138ツール維持）。候補241〜244は見送り
+
 ## 0.25.0 (2026-12-13)
 - 候補225〜230: demand_forecast_plan / price_ladder_plan / customer_ltv_plan / seasonal_item_plan / revenue_concentration_plan / fulfillment_sla_plan（計画・実測のみ、個人情報なし。計138ツール）。候補231〜234は見送り
 

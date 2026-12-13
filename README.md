@@ -13,7 +13,7 @@ English version: [README.en.md](README.en.md)
 - **読み取り既定＋個人情報マスキング**：注文者情報（氏名・住所・電話・メール）は既定でマスキングされ、環境変数で許可したときだけ表示されます。削除・公開切替・発送・キャンセル等の危険操作は既定で全て無効です。
 - **分析ワークフロー**：BASE API にない売上集計（日別・決済手段別・未発送一覧）と在庫僅少抽出をローカル計算で補います。同人・クリエイターのイベント前在庫チェックや未発送見落とし防止に使えます。
 
-## できること（v0.25.0・138ツール＋Prompts8件＋Resources4件、公式37エンドポイント中37件実装、npm公開済み）
+## できること（v0.26.0・138ツール＋Prompts8件＋Resources4件、公式37エンドポイント中37件実装、npm公開済み）
 
 ![デモ](docs/demo.gif)
 
@@ -79,8 +79,8 @@ English version: [README.en.md](README.en.md)
 | `reorder_suggestions` / `slow_moving_items` / `export_orders_masked` / `bulk_price_adjust_preview` / `item_health_check` / `duplicate_variation_names` | 発注候補・滞留在庫・注文書き出し（個人情報なし）・価格変更プレビュー・商品健康診断・種類名重複検出（v0.21.0） | `items.read` 他 |
 | `packing_slips_masked / sales_goal_gap / price_change_simulator / stock_allocation_plan / catalog_backup_manifest / item_copy_fix_preview` | 梱包明細・売上目標逆算・価格変更試算・在庫割当計画・完全性目録・商品文整形案（v0.22.0、成果物/計画のみ） | `items.read` 他 |
 | `operations_calendar_plan / bundle_candidate_plan / repeat_interval_plan / markdown_clearance_plan / launch_readiness_checklist / shipping_capacity_plan` | 運営カレンダー・セット候補・リピート間隔・値下げ計画・発売準備・発送予測（v0.23.0、計画のみ） | `orders.read` 他 |
-| `demand_forecast_plan / price_ladder_plan / customer_ltv_plan / seasonal_item_plan / revenue_concentration_plan / fulfillment_sla_plan` | 需要予測・価格階段・LTV・季節性・売上集中・発送SLA（v0.25.0、計画のみ） | `orders.read` 他 |
-| `campaign_roi_plan / free_shipping_threshold_plan / assortment_gap_plan / inventory_turnover_plan / cohort_retention_plan / work_queue_plan` | 損益分岐・送料無料ライン・品揃え空白・在庫回転・コホート・優先作業キュー（v0.25.0、計画のみ） | `orders.read` 他 |
+| `demand_forecast_plan / price_ladder_plan / customer_ltv_plan / seasonal_item_plan / revenue_concentration_plan / fulfillment_sla_plan` | 需要予測・価格階段・LTV・季節性・売上集中・発送SLA（v0.26.0、計画のみ） | `orders.read` 他 |
+| `campaign_roi_plan / free_shipping_threshold_plan / assortment_gap_plan / inventory_turnover_plan / cohort_retention_plan / work_queue_plan` | 損益分岐・送料無料ライン・品揃え空白・在庫回転・コホート・優先作業キュー（v0.26.0、計画のみ） | `orders.read` 他 |
 | `stocktake_sheet` / `duplicate_identifiers` / `uncategorized_items` / `price_outliers` / `variation_stock_gaps` / `safe_write_plan` / `sold_out_visible_items` / `zero_price_items` / `empty_categories` / `variation_price_spread` / `hidden_with_stock` / `dispatch_checklist` | 棚卸し表・商品コード重複/欠落・カテゴリ未設定・価格桁ミス疑い・種類在庫不整合・安全な書き込み計画（v0.21.0、全て読み取り/計画のみ） | `items.read` 他 |
 
 ## 導入を助けるCLI（v0.18.0）

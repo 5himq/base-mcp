@@ -61,6 +61,8 @@ for (const file of ["README.md", "README.en.md"]) {
     check(text.includes(tool), `${file} にツール ${tool} の記載がありません`);
   }
 }
+const profileTs = read("src/tool-profiles.ts");
+for (const tool of tools) check(profileTs.includes(`"${tool}"`), `src/tool-profiles.ts にツール ${tool} のプロファイル割当がありません`);
 check(read("CHANGELOG.md").includes(`## ${version}`), `CHANGELOG.md に ${version} の節がありません`);
 
 if (errors.length > 0) {
