@@ -13,7 +13,7 @@ English version: [README.en.md](README.en.md)
 - **読み取り既定＋個人情報マスキング**：注文者情報（氏名・住所・電話・メール）は既定でマスキングされ、環境変数で許可したときだけ表示されます。削除・公開切替・発送・キャンセル等の危険操作は既定で全て無効です。
 - **分析ワークフロー**：BASE API にない売上集計（日別・決済手段別・未発送一覧）と在庫僅少抽出をローカル計算で補います。同人・クリエイターのイベント前在庫チェックや未発送見落とし防止に使えます。
 
-## できること（v0.12.0・64ツール＋Prompts8件＋Resources4件、公式37エンドポイント中37件実装、npm公開済み）
+## できること（v0.25.0・138ツール＋Prompts8件＋Resources4件、公式37エンドポイント中37件実装、npm公開済み）
 
 ![デモ](docs/demo.gif)
 
@@ -21,6 +21,12 @@ English version: [README.en.md](README.en.md)
 |---|---|---|
 | `get_shop` | ショップ情報取得（接続確認） | `user.read` |
 | `shop_overview` | ショップ・在庫・未発送・売上を1回で統合取得 | `user.read` / `items.read` / `orders.read` |
+| `order_value_distribution` / `shipping_fee_analysis` / `order_item_count_distribution` / `variation_imbalance` / `stock_concentration` / `description_length_distribution` | 注文金額・送料・注文点数・種類偏り・在庫集中度・説明文長さ（v0.14.0） | `orders.read` / `items.read` |
+| `stock_level_distribution` / `price_ending_analysis` / `shipping_by_subtotal_band` / `inventory_by_visibility` / `variation_stock_distribution` / `title_keyword_frequency` | 在庫水準・価格末尾・小計帯別送料・公開状態別在庫・種類在庫・商品名キーワード（v0.16.0） | `items.read` / `orders.read` |
+| `order_status_breakdown` / `cancellation_analysis` / `item_visibility_summary` / `image_coverage` / `title_length_distribution` / `variation_coverage` | 注文ステータス・キャンセル・公開状態・画像・商品名長さ・種類カバレッジ（v0.15.0） | `orders.read` / `items.read` |
+| `item_data_quality` / `inventory_valuation` / `duplicate_items` / `price_distribution` / `fulfillment_aging` / `search_items_local` | 商品品質・在庫評価・重複・価格分布・未発送滞留・商品検索（v0.13.0） | `items.read` / `orders.read` |
+| `export_catalog` / `validate_item_csv` / `clone_item_draft` / `adjust_stock` / `clear_cache` | カタログ書き出し・CSV検証・下書き複製・想定値照合付き在庫増減・キャッシュ消去（v0.18.0） | `items.read` 他 |
+| `import_item_csv_drafts` / `diff_catalog_preview` / `picking_list` | CSV下書き一括作成・カタログ差分プレビュー・未発送ピッキングリスト（v0.18.0） | `items.create` 他 |
 | `recommend_tools` | やりたいことから使うツールを推薦 | 不要 |
 | `server_metrics` | API呼び出し・エラー率・キャッシュ命中率 | 不要 |
 | `list_items` | 商品一覧（公開状態・カテゴリで絞り込み） | `items.read` |
@@ -69,6 +75,23 @@ English version: [README.en.md](README.en.md)
 書き込みは全て環境変数 `BASE_MCP_ENABLE_WRITE=1`（`true` でも可）と `confirm: true` が必要です（省略時は現在状態と影響のプレビューだけ返します）。削除・公開切替・発送・キャンセル・個人情報更新の危険操作12件は、さらにグループ別フラグ（`BASE_MCP_ENABLE_DELETE` / `BASE_MCP_ENABLE_PUBLISH` / `BASE_MCP_ENABLE_DISPATCH_CANCEL` / `BASE_MCP_ENABLE_ORDER_PERSONAL_UPDATE`）と対象IDの明示一致確認（`confirm_target_id`）が必須で、既定では全て無効です。実行は監査ログ（時刻・ツール・対象IDのみ、個人情報なし）に記録されます。全37エンドポイント中37件実装済みです。対応状況は [docs/api-coverage.md](docs/api-coverage.md)、危険操作の設計は [docs/design-dangerous-ops.md](docs/design-dangerous-ops.md)、改善候補の記録は [docs/limit-loop.md](docs/limit-loop.md) を参照してください。
 
 一覧系ツールには `compact: true` の軽量出力（トークン節約）があります。
+
+| `reorder_suggestions` / `slow_moving_items` / `export_orders_masked` / `bulk_price_adjust_preview` / `item_health_check` / `duplicate_variation_names` | 発注候補・滞留在庫・注文書き出し（個人情報なし）・価格変更プレビュー・商品健康診断・種類名重複検出（v0.21.0） | `items.read` 他 |
+| `packing_slips_masked / sales_goal_gap / price_change_simulator / stock_allocation_plan / catalog_backup_manifest / item_copy_fix_preview` | 梱包明細・売上目標逆算・価格変更試算・在庫割当計画・完全性目録・商品文整形案（v0.22.0、成果物/計画のみ） | `items.read` 他 |
+| `operations_calendar_plan / bundle_candidate_plan / repeat_interval_plan / markdown_clearance_plan / launch_readiness_checklist / shipping_capacity_plan` | 運営カレンダー・セット候補・リピート間隔・値下げ計画・発売準備・発送予測（v0.23.0、計画のみ） | `orders.read` 他 |
+| `demand_forecast_plan / price_ladder_plan / customer_ltv_plan / seasonal_item_plan / revenue_concentration_plan / fulfillment_sla_plan` | 需要予測・価格階段・LTV・季節性・売上集中・発送SLA（v0.25.0、計画のみ） | `orders.read` 他 |
+| `campaign_roi_plan / free_shipping_threshold_plan / assortment_gap_plan / inventory_turnover_plan / cohort_retention_plan / work_queue_plan` | 損益分岐・送料無料ライン・品揃え空白・在庫回転・コホート・優先作業キュー（v0.25.0、計画のみ） | `orders.read` 他 |
+| `stocktake_sheet` / `duplicate_identifiers` / `uncategorized_items` / `price_outliers` / `variation_stock_gaps` / `safe_write_plan` / `sold_out_visible_items` / `zero_price_items` / `empty_categories` / `variation_price_spread` / `hidden_with_stock` / `dispatch_checklist` | 棚卸し表・商品コード重複/欠落・カテゴリ未設定・価格桁ミス疑い・種類在庫不整合・安全な書き込み計画（v0.21.0、全て読み取り/計画のみ） | `items.read` 他 |
+
+## 導入を助けるCLI（v0.18.0）
+
+```bash
+npx -y base-mcp-jp --doctor          # 設定診断（接続なし、トークン値は表示しません。環境変数のタイプミスも検出）
+npx -y base-mcp-jp --print-config=cursor        # claude-desktop / cursor / vscode / generic の読み取り専用設定JSONを表示
+npx -y base-mcp-jp --verify-audit=<ファイル>     # 監査ログのハッシュチェーン検証
+```
+
+安全上限として `BASE_MCP_PROTECTED_ITEM_IDS=123,456`（保護商品は書き込み・危険操作で変更不可）と `BASE_MCP_MAX_WRITES_PER_SESSION=20`（1プロセスの確定書き込み上限）が使えます。
 
 ## 導入手順
 
@@ -136,7 +159,7 @@ AIに日本語で話しかけてください。
 - **危険操作は既定無効**：削除・公開切替・発送・キャンセル・個人情報更新は、グループ別フラグ＋`confirm: true`＋対象ID一致確認の三段階がそろったときだけ実行できます。実行前に対象の現在状態と影響を表示し、監査ログ（対象IDのみ）に記録します。
 - **個人情報マスキング既定**：注文検索では氏名・住所・電話・メール・備考を伏せます。発送作業などで必要なときだけ `include_personal_info: true` を明示してください。
 - **レート制限対応**：2027年1月から導入予定の「ショップ単位60リクエスト/分」を見越し、クライアント側で間隔を空け、429 のときは `Retry-After` を尊重して再試行します。
-- **書き込みの二重実行防止（v0.12.0）**：自動再試行はGET（と注文検索）のみで、書き込み失敗は「結果不明」と明示して再送しません。呼び出し開始時に操作対象ショップを固定し、危険操作は実行直前に再照合して切替があれば中止します。API・Webhook送信にはタイムアウトがあります。
+- **書き込みの二重実行防止（v0.13.0）**：自動再試行はGET（と注文検索）のみで、書き込み失敗は「結果不明」と明示して再送しません。呼び出し開始時に操作対象ショップを固定し、危険操作は実行直前に再照合して切替があれば中止します。API・Webhook送信にはタイムアウトがあります。
 - **最小権限トークン推奨**：読み取りスコープだけのトークンを使えば、万一漏れても書き込みはできません。
 
 - **業務別ツールプロファイル（v0.9.0）**：`--profile=catalog|orders|analytics|marketing` で業務に必要なツールだけを登録できます。`--readonly`（または `--profile=readonly`）では読み取り専用ツールだけになり、書き込み・通知・店舗切替は登録自体されません。環境変数 `BASE_MCP_TOOL_PROFILE` / `BASE_MCP_READONLY=1` でも指定できます。

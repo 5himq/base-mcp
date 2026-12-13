@@ -20,7 +20,7 @@ const check = (cond, message) => { if (!cond) errors.push(message); };
 const pkg = readJson("package.json");
 const version = pkg.version;
 const serverTs = read("src/server.ts");
-const tools = [...new Set([...serverTs.matchAll(/registerTool\(\s*"([a-z_]+)"/g)].map((m) => m[1]))].sort();
+const tools = [...new Set([...serverTs.matchAll(/(?:registerTool|itemTool|orderTool|practicalItemTool)\(\s*"([a-z_]+)"/g)].map((m) => m[1]))].sort();
 const toolCount = tools.length;
 
 check(serverTs.includes(`SERVER_VERSION = "${version}"`), `src/server.ts の SERVER_VERSION が ${version} ではありません`);
@@ -34,7 +34,7 @@ check(typeof serverJson.description === "string" && serverJson.description.lengt
 check(Boolean(serverJson.websiteUrl), "server.json に websiteUrl がありません");
 
 // 環境変数全件（src/ で使う具体名。BASE_MCP_TOKEN_<ALIAS> のような動的名は除く）
-const srcAll = ["client", "server", "mock", "pii", "tool-profiles", "dangerous", "index", "profiles", "webhook", "webhook-receiver", "scheduler"]
+const srcAll = ["client", "server", "mock", "pii", "tool-profiles", "dangerous", "index", "profiles", "webhook", "webhook-receiver", "scheduler", "practical", "cli"]
   .map((n) => read(`src/${n}.ts`)).join("\n");
 const envNames = [...new Set([...srcAll.matchAll(/\b(BASE_(?:MCP|ACCESS|API)_[A-Z][A-Z0-9_]*)\b/g)].map((m) => m[1]))]
   .filter((n) => n !== "BASE_MCP_TOKEN_" && n !== "BASE_MCP_TOKEN_SUB");

@@ -36,6 +36,18 @@ import { envFlag } from "./env.js";
 import { assertDateRange, isValidDateString, jstToday, addDaysToDateString } from "./dates.js";
 import { compactValue } from "./compact.js";
 import { pickFields, recommendTools, envelope } from "./quality.js";
+import { itemDataQuality, inventoryValuation, duplicateItems, priceDistribution, fulfillmentAging, searchItemsLocal } from "./insights2.js";
+import { orderValueDistribution, shippingFeeAnalysis, orderItemCountDistribution, variationImbalance, stockConcentration, descriptionLengthDistribution } from "./insights3.js";
+import { orderStatusBreakdown, cancellationAnalysis, itemVisibilitySummary, imageCoverage, titleLengthDistribution, variationCoverage } from "./insights4.js";
+import { stockLevelDistribution, priceEndingAnalysis, shippingBySubtotalBand, inventoryByVisibility, variationStockDistribution, titleKeywordFrequency } from "./insights5.js";
+import { adjustedStock, catalogToCsv, cloneDraftPayload, currentStock, parseProtectedItemIds, parseWriteBudget, validateItemCsv, diffCatalog, pickingList, parseMaxResultChars, capResultText } from "./practical.js";
+import { reorderSuggestions, slowMovingItems, exportOrdersMasked, bulkPriceAdjustPreview, itemHealthCheck, duplicateVariationNames } from "./practical2.js";
+import { stocktakeSheet, duplicateIdentifiers, uncategorizedItems, priceOutliers, variationStockGaps, safeWritePlan } from "./practical3.js";
+import { soldOutVisibleItems, zeroPriceItems, emptyCategories, variationPriceSpread, hiddenWithStock, dispatchChecklist } from "./practical4.js";
+import { packingSlipsMasked, salesGoalGap, priceChangeSimulator, stockAllocationPlan, catalogBackupManifest, itemCopyFixPreview } from "./practical5.js";
+import { operationsCalendarPlan, bundleCandidatePlan, repeatIntervalPlan, markdownClearancePlan, launchReadinessChecklist, shippingCapacityPlan } from "./practical6.js";
+import { campaignRoiPlan, freeShippingThresholdPlan, assortmentGapPlan, inventoryTurnoverPlan, cohortRetentionPlan, workQueuePlan } from "./practical7.js";
+import { demandForecastPlan, priceLadderPlan, customerLtvPlan, seasonalItemPlan, revenueConcentrationPlan, fulfillmentSlaPlan } from "./practical8.js";
 import {
   allShopProfiles, describeShopProfiles, findShopProfile, parseShopProfiles, profilesConfigured,
 } from "./profiles.js";
@@ -46,7 +58,7 @@ import {
 } from "./snapshot.js";
 
 export const SERVER_NAME = "base-mcp-jp";
-export const SERVER_VERSION = "0.12.0";
+export const SERVER_VERSION = "0.25.0";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -107,7 +119,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
         ? { ...(out as Record<string, unknown>), __security_notice: notice }
         : { data: out, __security_notice: notice };
     }
-    return { content: [{ type: "text", text: JSON.stringify(out) }] };
+    return { content: [{ type: "text", text: capResultText(JSON.stringify(out), parseMaxResultChars(process.env.BASE_MCP_MAX_RESULT_CHARS)) }] };
   };
   const err = (e: unknown): ToolResult => {
     const base = e instanceof BaseApiError
@@ -218,6 +230,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
   }
   const withUndo = (snapshot: Snapshot) => ({ snapshot, undo_instructions: snapshot.undo_instructions });
 
+  let writeCount = 0; // #148
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
   // #53: プロファイル外・readonly時の書き込み系ツールは登録自体しない。
   {
@@ -229,8 +242,32 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     ) => {
       if (!isToolAllowed(name, toolProfile, config?.annotations)) return undefined;
       // #82: 呼び出し開始時点のclient/profileを固定して実行する。
-      const pinned = (...args: unknown[]) =>
-        callContext.run({ client, profile: activeProfile }, () => cb(...args));
+      const pinned = (...args: unknown[]) => {
+        // #147/#148: 保護商品とセッション書き込み上限（暴走・誤爆の上限）。
+        const a = (args[0] ?? {}) as Record<string, unknown>;
+        const isWrite = config?.annotations?.readOnlyHint !== true;
+        const executing = isWrite && (a.confirm === true || (name.startsWith("notify_") && a.dry_run === false));
+        if (executing) {
+          const protectedIds = parseProtectedItemIds(process.env.BASE_MCP_PROTECTED_ITEM_IDS);
+          const targets: number[] = [];
+          if (typeof a.item_id === "number") targets.push(a.item_id);
+          if ((name === "delete_item" || name === "set_item_visibility") && typeof a.confirm_target_id === "string") targets.push(Number(a.confirm_target_id));
+          if (Array.isArray(a.items)) for (const x of a.items as Array<Record<string,unknown>>) if (typeof x?.item_id === "number") targets.push(x.item_id);
+          const protectedCats = parseProtectedItemIds(process.env.BASE_MCP_PROTECTED_CATEGORY_IDS);
+          if (typeof a.category_id === "number" && protectedCats.has(a.category_id))
+            return err(new Error(`カテゴリID ${a.category_id} は BASE_MCP_PROTECTED_CATEGORY_IDS で保護されているため実行しませんでした。`));
+          const hit = targets.find(id => protectedIds.has(id));
+          if (hit !== undefined) return err(new Error(`商品ID ${hit} は BASE_MCP_PROTECTED_ITEM_IDS で保護されているため実行しませんでした。保護を外す場合は環境変数を変更して再起動してください。`));
+          const budget = parseWriteBudget(process.env.BASE_MCP_MAX_WRITES_PER_SESSION);
+          if (process.env.BASE_MCP_MAX_WRITES_PER_SESSION !== undefined && budget === null)
+            return err(new Error("BASE_MCP_MAX_WRITES_PER_SESSION は1以上の整数で指定してください。安全のため書き込みを実行しませんでした。"));
+          if (budget !== null) {
+            if (writeCount >= budget) return err(new Error(`セッション書き込み上限（${budget}回）に達したため実行しませんでした。続ける場合は上限を見直して再起動してください。`));
+            writeCount++;
+          }
+        }
+        return callContext.run({ client, profile: activeProfile }, () => cb(...args));
+      };
       return original(name, config, pinned);
     };
     // Resourcesも同様に固定する（#82、#85）。
@@ -2174,6 +2211,278 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
       }, { days, active_profile: pinnedProfile() }));
     } catch (e) { return err(e); }
   });
+
+
+  // ---- v0.13.0 候補101〜110 読み取り専用分析 ----
+  const itemTool=(name:string,title:string,desc:string,fn:(items:any[])=>unknown)=>server.registerTool(name,{title,description:desc+" 読み取りのみ。必要なスコープ: items.read。",inputSchema:{},annotations:readOnly},async()=>{try{const items=await fetchItems(pinnedClient(),500);return ok(envelope(fn(items as any[]),{active_profile:pinnedProfile(),items_scanned_max:500}));}catch(e){return err(e);}});
+  itemTool("item_data_quality","商品データ品質点検","商品名・価格・説明・画像の欠落と公開中在庫切れを点検します。",itemDataQuality);
+  itemTool("inventory_valuation","在庫評価額","在庫数×販売価格の評価額と上位商品を返します（原価ではありません）。",inventoryValuation);
+  itemTool("duplicate_items","重複商品検出","商品名の表記ゆれを正規化して重複候補を検出します。",duplicateItems);
+  itemTool("price_distribution","価格分布","価格の中央値・四分位・価格帯ヒストグラムを返します。",priceDistribution);
+  server.registerTool("fulfillment_aging",{title:"未発送滞留分析",description:"未発送注文の滞留日数を区分集計し古い順に返します。個人情報なし。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(1).max(180).optional()},annotations:readOnly},async(args)=>{try{const to=jstToday();const from=addDaysToDateString(to,-((args.days??90)-1));const r=await fetchOrders(pinnedClient(),from,to);return ok(envelope({...fulfillmentAging(r.orders),period:{from,to},truncated:r.truncated},{active_profile:pinnedProfile()}));}catch(e){return err(e);}});
+  server.registerTool("search_items_local",{title:"商品キーワード検索",description:"商品名・説明をキーワードでローカル検索します。読み取りのみ。必要なスコープ: items.read。",inputSchema:{query:z.string().min(1).max(100)},annotations:readOnly},async(args)=>{try{const items=await fetchItems(pinnedClient(),500);return ok(envelope(searchItemsLocal(items as any[],args.query),{active_profile:pinnedProfile()}));}catch(e){return err(e);}});
+  itemTool("variation_imbalance","種類在庫偏り分析","種類ごとの在庫切れと偏りを分析します。",variationImbalance);
+  itemTool("stock_concentration","在庫評価集中度","在庫評価額の上位集中度を返します（販売価格ベース）。",stockConcentration);
+  itemTool("description_length_distribution","説明文長さ分布","商品説明文の文字数分布と短い商品を返します。",descriptionLengthDistribution);
+  const orderTool=(name:string,title:string,desc:string,fn:(orders:any[])=>unknown)=>server.registerTool(name,{title,description:desc+" 読み取りのみ。個人情報なし。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(1).max(365).optional()},annotations:readOnly},async(args)=>{try{const to=jstToday();const from=addDaysToDateString(to,-((args.days??90)-1));const r=await fetchOrders(pinnedClient(),from,to);return ok(envelope({...(fn(r.orders) as Record<string,unknown>),period:{from,to},truncated:r.truncated},{active_profile:pinnedProfile()}));}catch(e){return err(e);}});
+  orderTool("order_value_distribution","注文金額分布","注文金額の中央値・四分位・金額帯を返します（キャンセル除外）。",orderValueDistribution);
+  orderTool("shipping_fee_analysis","送料分析","送料無料率・平均送料・売上に対する送料比率を返します（キャンセル除外）。",shippingFeeAnalysis);
+  orderTool("order_item_count_distribution","注文点数分布","1注文あたり点数の分布とまとめ買い率を返します（キャンセル除外）。",orderItemCountDistribution);
+  // ---- v0.15.0 候補121〜130 ----
+  orderTool("order_status_breakdown","注文ステータス内訳","注文ステータス別の件数と構成比を返します。",orderStatusBreakdown);
+  orderTool("cancellation_analysis","キャンセル分析","キャンセル率とキャンセル金額を返します。",cancellationAnalysis);
+  itemTool("item_visibility_summary","公開状態サマリー","公開・非公開の件数と在庫との不整合を返します。",itemVisibilitySummary);
+  itemTool("image_coverage","画像カバレッジ","画像なし商品と平均画像数を返します。",imageCoverage);
+  itemTool("title_length_distribution","商品名長さ分布","商品名の文字数分布と短い商品名を返します。",titleLengthDistribution);
+  itemTool("variation_coverage","種類カバレッジ","種類を持つ商品の割合と平均種類数を返します。",variationCoverage);
+  // ---- v0.16.0 候補131〜140 ----
+  itemTool("stock_level_distribution","在庫水準分布","商品ごとの在庫数を水準別に集計します。",stockLevelDistribution);
+  itemTool("price_ending_analysis","価格末尾分析","価格の下2桁（00・99等）の分布を返します。",priceEndingAnalysis);
+  orderTool("shipping_by_subtotal_band","小計帯別送料分析","商品小計の金額帯ごとに送料無料率と平均送料を返します（キャンセル除外）。",shippingBySubtotalBand);
+  itemTool("inventory_by_visibility","公開状態別在庫評価","公開・非公開別に在庫数と販売価格ベース評価額を返します。",inventoryByVisibility);
+  itemTool("variation_stock_distribution","種類単位在庫分布","種類（バリエーション）単位の在庫水準と売り切れ率を返します。",variationStockDistribution);
+  itemTool("title_keyword_frequency","商品名キーワード頻度","商品名に含まれる語の頻度上位を返します。",titleKeywordFrequency);
+
+
+  // ---- v0.19.0 候補141〜148 実用・安全・導入 ----
+  server.registerTool("export_catalog",{title:"商品カタログ書き出し",description:"商品とカテゴリをバックアップ・移行・棚卸し用に書き出します。注文・個人情報は含みません。format=csvは表計算向け（数式インジェクション対策済み）。読み取りのみ。必要なスコープ: items.read。",inputSchema:{format:z.enum(["json","csv"]).optional(),max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
+    const max=args.max_items??500; const [items,categories]=await Promise.all([fetchItems(pinnedClient(),max),pinnedClient().get("/api/item_categories")]);
+    const truncated=items.length>=max;
+    if((args.format??"json")==="csv") return ok(envelope({format:"csv",item_count:items.length,truncated,csv:catalogToCsv(items as any[]),note:"カテゴリ詳細はformat=jsonで取得してください。"},{active_profile:pinnedProfile()}));
+    return ok(envelope({format:"json",item_count:items.length,truncated,items,categories},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+
+  server.registerTool("validate_item_csv",{title:"商品CSV検証",description:"商品一括登録用CSV（name,price,stock,detail,identifier／日本語ヘッダー可）を登録前に検証し、行ごとのエラーと下書きデータを返します。作成はしません。API呼び出しなし。",inputSchema:{csv:z.string().min(1).max(200000)},annotations:readOnly},async(args)=>ok(envelope(validateItemCsv(args.csv))));
+
+  server.registerTool("clear_cache",{title:"キャッシュ消去",description:"このプロセスの応答キャッシュを消去し、次回取得で最新状態を取り直します。BASE側のデータは変更しません。管理画面で直接編集した直後などに使ってください。",inputSchema:{},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},async()=>{const before=pinnedClient().metricsSummary().cache; pinnedClient().clearCache(); return ok(envelope({cleared:true,before,after:pinnedClient().metricsSummary().cache},{active_profile:pinnedProfile()}));});
+
+  server.registerTool("clone_item_draft",{title:"商品を下書き複製",description:"既存商品の名前・価格・説明をコピーして非公開の下書きを作成します。在庫は既定0、商品コードは重複防止のためコピーしません。種類・画像・カテゴリはコピーされません。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.create。",inputSchema:{item_id:z.number().int().min(1),new_name:z.string().min(1).max(255).optional(),copy_stock:z.boolean().optional(),new_identifier:z.string().max(255).optional(),confirm:z.boolean().optional(),...confirmProfileArg},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}},async(args)=>{try{
+    const source=await fetchItemRec(args.item_id); const payload=cloneDraftPayload(source,args);
+    if(!args.confirm) return ok({dry_run:true,source_item_id:args.item_id,payload,not_copied:["variations","images","categories","identifier（new_identifier指定時を除く）"],note:"プレビューです。作成するにはconfirm=trueを指定してください。作成しても非公開です。"});
+    const gate=writeGate(args.confirm,args.confirm_profile); if(gate) return gate;
+    const created=await pinnedClient().post("/api/items",payload);
+    const snapshot=creationSnapshot("clone_item_draft",payload.name,{existed:false,source_item_id:args.item_id},"delete_item","複製で作成した下書きです。戻す場合は作成された商品IDを指定して delete_item（危険操作・既定無効）で削除してください。");
+    return ok({dry_run:false,source_item_id:args.item_id,created_visible:false,item:compactValue(created),...withUndo(snapshot)});
+  }catch(e){return err(e);}});
+
+  server.registerTool("adjust_stock",{title:"在庫増減（想定値照合付き）",description:"在庫を増減（入荷・棚卸し差異など）します。expected_stockに現在の想定在庫を必須とし、実在庫と違う場合は注文等で動いた可能性があるため実行しません。マイナス在庫も防ぎます。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",inputSchema:{item_id:z.number().int().min(1),delta:z.number().int().min(-100000).max(100000).refine(v=>v!==0,"deltaは0以外で指定してください"),expected_stock:z.number().int().min(0).max(100000),variation_id:z.number().int().min(0).optional(),confirm:z.boolean().optional(),...confirmProfileArg},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}},async(args)=>{try{
+    const item=await fetchItemRec(args.item_id); const current=currentStock(item,args.variation_id);
+    if(current===null) return err(new Error("現在の在庫数を取得できませんでした。対象（種類ID含む）を確認してください。"));
+    const next=adjustedStock(current,args.expected_stock,args.delta);
+    const payload={count:next,...(args.variation_id!==undefined?{variation_id:args.variation_id}:{})};
+    if(!args.confirm) return ok({dry_run:true,item_id:args.item_id,current_stock:current,delta:args.delta,next_stock:next,payload,note:"プレビューです。実行するにはconfirm=trueを指定してください。"});
+    const gate=writeGate(args.confirm,args.confirm_profile); if(gate) return gate;
+    // 実行直前に再取得して競合を再照合する。
+    const fresh=currentStock(await fetchItemRec(args.item_id),args.variation_id);
+    if(fresh===null) return err(new Error("実行直前に在庫を再確認できませんでした。実行しませんでした。"));
+    adjustedStock(fresh,args.expected_stock,args.delta);
+    const snapshot=stockSnapshot(item,args.item_id,args.variation_id);
+    return ok({dry_run:false,item_id:args.item_id,before_stock:current,after_stock:next,result:await pinnedClient().put(`/api/items/${args.item_id}/stock`,payload),...withUndo(snapshot)});
+  }catch(e){return err(e);}});
+
+
+  // ---- v0.19.0 候補156〜158 ----
+  server.registerTool("import_item_csv_drafts",{title:"商品CSVを下書き一括作成",description:"商品CSVを検証し、エラーがなければ最大20件を非公開の下書きとして作成します。検証エラーが1件でもあれば作成しません。confirm省略時は検証とプレビューだけ返します。BASE_MCP_ENABLE_WRITE=1が必要。必要なスコープ: items.create。",inputSchema:{csv:z.string().min(1).max(200000),confirm:z.boolean().optional(),...confirmProfileArg},annotations:writeAnn},async(args)=>{try{
+    const v=validateItemCsv(args.csv);
+    if(!v.ok) return ok({dry_run:true,created:0,validation:v,note:"検証エラーのため作成しませんでした。CSVを直してください。"});
+    if(v.drafts.length>20) return ok({dry_run:true,created:0,validation:{...v,drafts:undefined},note:"一度に作成できるのは20件までです。CSVを分割してください。"});
+    const payloads=v.drafts.map((d:any)=>({...d,visible:false}));
+    if(!args.confirm) return ok({dry_run:true,count:payloads.length,payloads,note:"全て非公開で作成されます。実行するにはconfirm=trueを指定してください。"});
+    const gate=writeGate(args.confirm,args.confirm_profile); if(gate) return gate;
+    const results=[]; for(const payload of payloads){ try{results.push({name:payload.name,ok:true,item:compactValue(await pinnedClient().post("/api/items",payload))});}catch(ex){results.push({name:payload.name,ok:false,error:ex instanceof Error?ex.message:String(ex)});} }
+    return ok({dry_run:false,succeeded:results.filter(r=>r.ok).length,failed:results.filter(r=>!r.ok).length,results});
+  }catch(e){return err(e);}});
+
+  server.registerTool("diff_catalog_preview",{title:"カタログ差分プレビュー",description:"過去にexport_catalogで書き出した商品配列と現在の商品を比べ、追加・消滅・変更（名前・価格・在庫・公開状態）を返します。復元や更新はしません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{previous_items:z.array(z.record(z.string(),z.unknown())).max(500)},annotations:readOnly},async(args)=>{try{
+    const current=await fetchItems(pinnedClient(),500);
+    return ok(envelope({...diffCatalog(current as any[],args.previous_items as any[]),current_truncated:current.length>=500},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+
+  server.registerTool("picking_list",{title:"未発送ピッキングリスト",description:"未発送注文を古い順に、商品名・数量の明細と商品別合計で返します。氏名・住所・メール等の個人情報は含みません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(1).max(180).optional(),max_details:z.number().int().min(1).max(50).optional()},annotations:readOnly},async(args)=>{try{
+    const to=jstToday(); const from=addDaysToDateString(to,-((args.days??90)-1));
+    const r=await fetchOrders(pinnedClient(),from,to);
+    const undispatched=r.orders.filter((o:any)=>["ordered","unpaid","unshippable","shipping"].includes(o.status)&&!o.delivery?.dispatched_at);
+    const details:Record<string,any>={};
+    for(const o of undispatched.slice(0,args.max_details??20)){ try{ const d:any=await pinnedClient().get(`/api/orders/${encodeURIComponent(o.unique_key)}`); details[o.unique_key]=d.order??d; }catch{ /* 明細失敗は空で継続 */ } }
+    return ok(envelope({...pickingList(r.orders as any[],details),period:{from,to},truncated:r.truncated,details_fetched:Object.keys(details).length},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+
+
+  // ---- v0.19.0 候補165〜170 実用・安全・導入 ----
+  const periodOrders=async(days:number)=>{const to=jstToday();const from=addDaysToDateString(to,-(days-1));return {...await fetchOrders(pinnedClient(),from,to),period:{from,to}};};
+  server.registerTool("reorder_suggestions",{title:"発注候補（販売速度から推定）",description:"直近の販売速度と現在庫から、欠品が近い商品と発注候補数を推定します。発注はしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(180).optional(),lead_days:z.number().int().min(1).max(60).optional()},annotations:readOnly},async(args)=>{try{
+    const days=args.days??30;const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(days)]);
+    return ok(envelope({...reorderSuggestions(items as any[],r.orders as any[],days,args.lead_days??7),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("slow_moving_items",{title:"滞留在庫（期間内販売なし）",description:"指定期間に販売が確認できなかった在庫商品を在庫評価額順に返します。値下げ・削除はしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional(),min_stock:z.number().int().min(1).optional()},annotations:readOnly},async(args)=>{try{
+    const days=args.days??90;const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(days)]);
+    return ok(envelope({...slowMovingItems(items as any[],r.orders as any[],args.min_stock??1),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("export_orders_masked",{title:"注文書き出し（個人情報なし）",description:"注文を個人情報なし（注文キー・日時・状態・金額・点数のみ）でJSON/CSV書き出しします。会計・集計用。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(1).max(365).optional(),format:z.enum(["json","csv"]).optional()},annotations:readOnly},async(args)=>{try{
+    const r=await periodOrders(args.days??30);
+    return ok(envelope({...exportOrdersMasked(r.orders as any[],args.format??"json"),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("bulk_price_adjust_preview",{title:"一括価格変更プレビュー",description:"全商品へ指定%を適用した場合の新価格をプレビューします。±50%まで、変更額上限あり。価格は変更しません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{percent:z.number().min(-50).max(50),round_to:z.number().int().min(1).max(1000).optional(),max_change_yen:z.number().int().min(1).optional()},annotations:readOnly},async(args)=>{try{
+    const items=await fetchItems(pinnedClient(),500);
+    return ok(envelope(bulkPriceAdjustPreview(items as any[],args.percent,args.round_to??10,args.max_change_yen??100000),{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("item_health_check",{title:"商品ページ健康診断",description:"商品名・価格・説明文・商品コード・画像・公開中在庫0を点検し、直すべき商品をスコア順に返します。自動修正はしません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
+    const items=await fetchItems(pinnedClient(),args.max_items??500);
+    return ok(envelope(itemHealthCheck(items as any[]),{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("duplicate_variation_names",{title:"種類名の重複検出",description:"同じ商品内で種類（バリエーション）名が重複している商品を返します。自動修正はしません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
+    const items=await fetchItems(pinnedClient(),args.max_items??500);
+    return ok(envelope(duplicateVariationNames(items as any[]),{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+
+  // ---- v0.20.0 候補175〜180 実用・安全・導入 ----
+  server.registerTool("stocktake_sheet",{title:"棚卸し表",description:"商品のシステム在庫を棚卸し表（CSV/JSON、実数記入欄付き）で返します。在庫は変更しません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{format:z.enum(["csv","json"]).optional(),only_visible:z.boolean().optional(),max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
+    const items=await fetchItems(pinnedClient(),args.max_items??500);
+    return ok(envelope(stocktakeSheet(items as any[],args.format??"csv",args.only_visible??false),{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("duplicate_identifiers",{title:"商品コード重複・欠落検出",description:"商品コード（identifier）の重複と欠落を返します。自動修正はしません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
+    const items=await fetchItems(pinnedClient(),args.max_items??500);
+    return ok(envelope(duplicateIdentifiers(items as any[]),{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("uncategorized_items",{title:"カテゴリ未設定商品",description:"カテゴリが付いていない商品を公開中優先で返します。自動分類はしません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
+    const items=await fetchItems(pinnedClient(),args.max_items??500);
+    return ok(envelope(uncategorizedItems(items as any[]),{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("price_outliers",{title:"価格の桁ミス疑い検出",description:"価格中央値から大きく外れた商品を返します（桁ミスの疑い）。自動修正はしません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{ratio_threshold:z.number().min(2).max(100).optional(),max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
+    const items=await fetchItems(pinnedClient(),args.max_items??500);
+    return ok(envelope(priceOutliers(items as any[],args.ratio_threshold??5),{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("variation_stock_gaps",{title:"種類在庫の不整合検出",description:"商品在庫と種類在庫合計の不一致、公開中の種類在庫0を返します。自動修正はしません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
+    const items=await fetchItems(pinnedClient(),args.max_items??500);
+    return ok(envelope(variationStockGaps(items as any[]),{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("safe_write_plan",{title:"安全な書き込み計画",description:"実行したい操作名の一覧から、危険度・必要な環境変数・confirm条件・事前プレビュー手順を返します。何も実行しません。",inputSchema:{operations:z.array(z.string().min(1).max(64)).min(1).max(20)},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}},async(args)=>{try{
+    return ok(envelope(safeWritePlan(args.operations),{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+
+  // ---- v0.21.0 候補185〜190 実用・安全・導入 ----
+  const practicalItemTool=(n:string,t:string,d:string,f:(items:any[],a:any)=>any,extra:any={})=>server.registerTool(n,{title:t,description:d,inputSchema:{max_items:z.number().int().min(1).max(500).optional(),...extra},annotations:readOnly},async(args:any)=>{try{
+    const items=await fetchItems(pinnedClient(),args.max_items??500);
+    return ok(envelope(f(items as any[],args),{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  practicalItemTool("sold_out_visible_items","公開中・在庫0商品","公開中なのに在庫0の商品を返します。自動で非公開にはしません。読み取りのみ。必要なスコープ: items.read。",(i)=>soldOutVisibleItems(i));
+  practicalItemTool("zero_price_items","価格0商品","価格0以下の商品を公開中優先で返します。自動で価格は付けません。読み取りのみ。必要なスコープ: items.read。",(i)=>zeroPriceItems(i));
+  practicalItemTool("variation_price_spread","種類間価格差","種類間で価格差が大きい商品を返します。自動修正はしません。読み取りのみ。必要なスコープ: items.read。",(i,a)=>variationPriceSpread(i,a.ratio_threshold??3),{ratio_threshold:z.number().min(1.5).max(100).optional()});
+  practicalItemTool("hidden_with_stock","非公開・在庫あり商品","在庫があるのに非公開の商品を在庫評価額順に返します。自動公開はしません。読み取りのみ。必要なスコープ: items.read。",(i)=>hiddenWithStock(i));
+  server.registerTool("empty_categories",{title:"空カテゴリ検出",description:"取得範囲の商品に付いていないカテゴリを返します。自動削除はしません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{max_items:z.number().int().min(1).max(500).optional()},annotations:readOnly},async(args)=>{try{
+    const [items,cats]:any=await Promise.all([fetchItems(pinnedClient(),args.max_items??500),pinnedClient().get("/api/categories")]);
+    return ok(envelope(emptyCategories(cats.categories??cats??[],items as any[]),{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("dispatch_checklist",{title:"発送チェックリスト",description:"未発送注文の作業チェックリストを個人情報なしで返します。発送処理は行いません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(1).max(365).optional()},annotations:readOnly},async(args)=>{try{
+    const r=await periodOrders(args.days??30);
+    return ok(envelope({...dispatchChecklist(r.orders as any[]),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+
+  // ---- v0.23.0 候補195〜200 成果物・計画・シミュレーション ----
+  const orderDetails=async(orders:any[],max=20)=>{const details:Record<string,any>={};
+    for(const o of orders.slice(0,max)){try{const d:any=await pinnedClient().get(`/api/orders/${encodeURIComponent(o.unique_key)}`);details[o.unique_key]=d.order??d;}catch{}}
+    return details;};
+  server.registerTool("packing_slips_masked",{title:"梱包明細（個人情報なし）",description:"未発送注文の梱包明細を印刷用テキストで生成します。氏名・住所・メールは含みません。発送処理は行いません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(1).max(365).optional()},annotations:readOnly},async(args)=>{try{
+    const r=await periodOrders(args.days??30);const details=await orderDetails(r.orders as any[]);
+    return ok(envelope({...packingSlipsMasked(r.orders as any[],details),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("sales_goal_gap",{title:"売上目標との差・必要ペース",description:"売上目標と期間内実績の差から、残り日数で必要な1日売上と注文件数を逆算します。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{target_yen:z.number().int().min(1),remaining_days:z.number().int().min(1).max(365),days:z.number().int().min(1).max(365).optional()},annotations:readOnly},async(args)=>{try{
+    const r=await periodOrders(args.days??30);
+    return ok(envelope({...salesGoalGap(r.orders as any[],args.target_yen,args.remaining_days),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("price_change_simulator",{title:"価格変更シミュレーション",description:"価格変更率と需要弾力性の前提から売上影響を試算します。価格は変更しません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{percent:z.number().min(-50).max(50),elasticity:z.number().min(-5).max(0).optional(),days:z.number().int().min(7).max(365).optional()},annotations:readOnly},async(args)=>{try{
+    const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??90)]);
+    const details=await orderDetails(r.orders as any[],50);
+    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
+    return ok(envelope({...priceChangeSimulator(items as any[],orders,args.percent,args.elasticity??-1),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("stock_allocation_plan",{title:"在庫割当計画",description:"未発送注文へ現在庫を古い注文順に割り当てる計画と不足を返します。在庫は変更しません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(1).max(365).optional()},annotations:readOnly},async(args)=>{try{
+    const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??30)]);
+    const details=await orderDetails(r.orders as any[],50);
+    return ok(envelope({...stockAllocationPlan(items as any[],r.orders as any[],details),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  practicalItemTool("catalog_backup_manifest","カタログ完全性目録","商品ごとのSHA-256と全体ハッシュを生成し、書き出しの改変・欠落確認に使えます。復元はしません。読み取りのみ。必要なスコープ: items.read。",(i)=>catalogBackupManifest(i));
+  practicalItemTool("item_copy_fix_preview","商品文整形プレビュー","商品名・説明の空白整形と誇大表現除去案をプレビューします。商品は更新しません。読み取りのみ。必要なスコープ: items.read。",(i)=>itemCopyFixPreview(i));
+
+  // ---- v0.23.0 候補205〜210 計画・予測 ----
+  server.registerTool("operations_calendar_plan",{title:"運営カレンダー案",description:"過去注文の曜日パターンから向こう7日の期待注文数・売上と重点作業案を返します。予定登録はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional()},annotations:readOnly},async(args)=>{try{
+    const r=await periodOrders(args.days??90);
+    return ok(envelope({...operationsCalendarPlan(r.orders as any[],jstToday()),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("bundle_candidate_plan",{title:"セット販売候補",description:"同時購入の共起からセット販売候補ペアを抽出します。セット作成はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional(),min_count:z.number().int().min(2).max(100).optional()},annotations:readOnly},async(args)=>{try{
+    const r=await periodOrders(args.days??90);const details=await orderDetails(r.orders as any[],50);
+    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
+    return ok(envelope({...bundleCandidatePlan(orders,args.min_count??2),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("repeat_interval_plan",{title:"リピート間隔・案内時期目安",description:"ハッシュ化IDでリピート購入間隔を集計し次回案内の目安を返します。個人特定・自動送信はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(30).max(365).optional()},annotations:readOnly},async(args)=>{try{
+    const r=await periodOrders(args.days??180);
+    return ok(envelope({...repeatIntervalPlan(r.orders as any[]),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("markdown_clearance_plan",{title:"段階値下げ計画案",description:"滞留在庫へ段階値下げスケジュール案を作ります。価格は変更しません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional()},annotations:readOnly},async(args)=>{try{
+    const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??90)]);
+    const details=await orderDetails(r.orders as any[],50);
+    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
+    return ok(envelope({...markdownClearancePlan(items as any[],orders,args.days??90),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  practicalItemTool("launch_readiness_checklist","発売準備チェック","非公開商品の不足項目と準備率を返します。自動公開はしません。読み取りのみ。必要なスコープ: items.read。",(i)=>launchReadinessChecklist(i));
+  server.registerTool("shipping_capacity_plan",{title:"発送完了見込み予測",description:"未発送量と1日の発送能力から完了見込み日を予測します。発送処理はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{capacity_per_day:z.number().int().min(1).max(10000),days:z.number().int().min(7).max(365).optional()},annotations:readOnly},async(args)=>{try{
+    const r=await periodOrders(args.days??30);
+    return ok(envelope({...shippingCapacityPlan(r.orders as any[],args.capacity_per_day,jstToday()),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+
+  // ---- v0.25.0 候補215〜220 損益分岐・閾値・品揃え・回転・コホート・作業キュー ----
+  server.registerTool("campaign_roi_plan",{title:"キャンペーン損益分岐",description:"キャンペーン費用と粗利率前提から必要追加注文数と必要売上増率を逆算します。自動実施はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{cost_yen:z.number().int().min(1),margin_percent:z.number().min(1).max(100).optional(),days:z.number().int().min(7).max(365).optional()},annotations:readOnly},async(args)=>{try{
+    const r=await periodOrders(args.days??90);
+    return ok(envelope({...campaignRoiPlan(r.orders as any[],args.cost_yen,args.margin_percent??30),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("free_shipping_threshold_plan",{title:"送料無料ライン候補",description:"注文小計分布から送料無料ライン候補とライン直下注文の割合を返します。設定変更はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional()},annotations:readOnly},async(args)=>{try{
+    const r=await periodOrders(args.days??90);
+    return ok(envelope({...freeShippingThresholdPlan(r.orders as any[]),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  practicalItemTool("assortment_gap_plan","品揃え空白（価格帯×カテゴリ）","カテゴリごとの空き価格帯を返します。商品作成はしません。読み取りのみ。必要なスコープ: items.read。",(i)=>assortmentGapPlan(i));
+  server.registerTool("inventory_turnover_plan",{title:"在庫回転・余剰在庫額",description:"回転日数と目標回転日数に対する余剰在庫額を返します。自動削減はしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional(),target_days:z.number().int().min(7).max(365).optional()},annotations:readOnly},async(args)=>{try{
+    const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??90)]);
+    const details=await orderDetails(r.orders as any[],50);
+    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
+    return ok(envelope({...inventoryTurnoverPlan(items as any[],orders,args.days??90,args.target_days??60),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("cohort_retention_plan",{title:"コホート別リピート率",description:"初回購入月コホートごとのリピート率をハッシュIDのみで集計します。個人特定・自動送信はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(30).max(730).optional()},annotations:readOnly},async(args)=>{try{
+    const r=await periodOrders(Math.min(args.days??365,365));
+    return ok(envelope({...cohortRetentionPlan(r.orders as any[]),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("work_queue_plan",{title:"優先作業キュー",description:"未発送・在庫僅少・在庫0公開・発売準備・画像欠落を優先順位付き作業キューに統合します。実行・外部登録はしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(1).max(365).optional()},annotations:readOnly},async(args)=>{try{
+    const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??30)]);
+    return ok(envelope({...workQueuePlan(items as any[],r.orders as any[]),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+
+  // ---- v0.25.0 候補225〜230 需要予測・価格階段・LTV・季節性・集中・SLA ----
+  server.registerTool("demand_forecast_plan",{title:"商品別需要予測",description:"販売速度の推移から向こうの需要と不足数を予測します。自動発注はしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional(),horizon_days:z.number().int().min(7).max(180).optional()},annotations:readOnly},async(args)=>{try{
+    const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??90)]);
+    const details=await orderDetails(r.orders as any[],50);
+    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
+    return ok(envelope({...demandForecastPlan(items as any[],orders,args.days??90,args.horizon_days??30),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  practicalItemTool("price_ladder_plan","価格階段設計","既存価格分布から入門・主力・上位の価格階段案を返します。価格変更はしません。読み取りのみ。必要なスコープ: items.read。",(i)=>priceLadderPlan(i));
+  server.registerTool("customer_ltv_plan",{title:"顧客LTV目安",description:"ハッシュID単位の累計購入額分布と上位集中度を返します。個人特定・自動送信はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(30).max(365).optional()},annotations:readOnly},async(args)=>{try{
+    const r=await periodOrders(args.days??365);
+    return ok(envelope({...customerLtvPlan(r.orders as any[]),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("seasonal_item_plan",{title:"商品別季節性",description:"商品別の月別販売からピーク月と集中度を返します。自動仕入れ・値下げはしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(30).max(365).optional()},annotations:readOnly},async(args)=>{try{
+    const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??365)]);
+    const details=await orderDetails(r.orders as any[],50);
+    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
+    return ok(envelope({...seasonalItemPlan(items as any[],orders),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("revenue_concentration_plan",{title:"売上集中度・上位依存",description:"商品別売上の上位集中度を返します。品揃え判断は人間が行います。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional()},annotations:readOnly},async(args)=>{try{
+    const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??90)]);
+    const details=await orderDetails(r.orders as any[],50);
+    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
+    return ok(envelope({...revenueConcentrationPlan(items as any[],orders),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
+  server.registerTool("fulfillment_sla_plan",{title:"発送SLA実測",description:"注文から発送までの所要日数分布とSLA超過割合を返します。発送処理はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional(),sla_days:z.number().int().min(1).max(30).optional()},annotations:readOnly},async(args)=>{try{
+    const r=await periodOrders(args.days??90);
+    return ok(envelope({...fulfillmentSlaPlan(r.orders as any[],args.sla_days??3),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+  }catch(e){return err(e);}});
 
   // ---- MCP Resources（#47、読み取りのみ・個人情報なし） ----
   const resourceJson = (uri: string, data: unknown) => {

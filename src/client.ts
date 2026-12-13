@@ -9,6 +9,7 @@
 
 import { TtlCache, cacheTtlForPath, newMetrics, metricsSummary, backoffMs, type Metrics } from "./quality.js";
 import { envDisabled } from "./env.js";
+import { readFileSync } from "node:fs";
 export const DEFAULT_BASE_URL = "https://apiv2.thebase.com";
 
 export interface BaseClientOptions {
@@ -74,7 +75,11 @@ export class BaseClient {
   clearCache() { this.cache.clear(); }
 
   constructor(options: BaseClientOptions = {}) {
-    const token = options.token ?? process.env.BASE_ACCESS_TOKEN;
+    let token = options.token ?? process.env.BASE_ACCESS_TOKEN;
+    if (!token && process.env.BASE_ACCESS_TOKEN_FILE) {
+      try { token = readFileSync(process.env.BASE_ACCESS_TOKEN_FILE, "utf8").trim(); }
+      catch { throw new Error("BASE_ACCESS_TOKEN_FILE のファイルを読み取れませんでした。パスと権限を確認してください（内容は表示しません）。"); }
+    }
     if (!token) {
       throw new Error(
         "環境変数 BASE_ACCESS_TOKEN が設定されていません。" +

@@ -14,14 +14,18 @@ export interface CliOptions {
   webhookPort?: number;
   profile?: string;
   schedulerFile?: string;
+  doctor: boolean;
+  printConfig?: string;
+  verifyAudit?: string;
+  selfTest: boolean;
 }
 
-const VALUE_FLAGS = ["--profile", "--webhook-port", "--scheduler"] as const;
+const VALUE_FLAGS = ["--profile", "--webhook-port", "--scheduler", "--print-config", "--verify-audit"] as const;
 
 export function parseCliArgs(argv: string[]): CliOptions {
   const out: CliOptions = {
     help: false, version: false, mock: false, readonly: false,
-    maskPii: false, webhookReceiver: false,
+    maskPii: false, webhookReceiver: false, doctor: false, selfTest: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -71,10 +75,25 @@ export function parseCliArgs(argv: string[]): CliOptions {
       case "--scheduler":
         out.schedulerFile = takeValue();
         break;
+      case "--doctor":
+        out.doctor = true;
+        break;
+      case "--print-config": {
+        const v = takeValue();
+        if (!["claude-desktop","cursor","vscode","generic","codex","gemini-cli","cline","windsurf"].includes(v)) throw new Error("--print-config は claude-desktop / cursor / vscode / generic / codex / gemini-cli / cline / windsurf のいずれかで指定してください。");
+        out.printConfig = v;
+        break;
+      }
+      case "--self-test":
+        out.selfTest = true;
+        break;
+      case "--verify-audit":
+        out.verifyAudit = takeValue();
+        break;
       default:
         throw new Error(
           `未知のCLI引数です: ${arg}。指定できるのは --mock / --profile=<名前> / --readonly / ` +
-          "--mask-pii / --webhook-receiver / --webhook-port=<番号> / --scheduler=<設定JSON> / --help / --version です。",
+          "--mask-pii / --webhook-receiver / --webhook-port=<番号> / --scheduler=<設定JSON> / --doctor / --print-config=<クライアント> / --self-test / --verify-audit=<ファイル> / --help / --version です。",
         );
     }
     if (inlineValue !== undefined && !(VALUE_FLAGS as readonly string[]).includes(flag)) {

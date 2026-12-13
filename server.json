@@ -3,7 +3,7 @@
   "name": "io.github.5himq/base-mcp-jp",
   "title": "BASE MCP (Japanese)",
   "description": "Japanese MCP server for BASE shops: items, stock, orders, sales, reports. All 37 official endpoints.",
-  "version": "0.12.0",
+  "version": "0.25.0",
   "websiteUrl": "https://5himq.github.io/base-mcp-jp/",
   "repository": {
     "source": "github",
@@ -114,6 +114,28 @@
           "description": "Override BASE API base URL (for testing; default https://apiv2.thebase.com)",
           "isRequired": false,
           "name": "BASE_API_BASE_URL"
+        },
+        {
+          "description": "Comma-separated item IDs that write/dangerous tools must never modify",
+          "isRequired": false,
+          "name": "BASE_MCP_PROTECTED_ITEM_IDS"
+        },
+        {
+          "description": "Maximum confirmed write executions per server process (runaway protection)",
+          "isRequired": false,
+          "name": "BASE_MCP_MAX_WRITES_PER_SESSION"
+        },
+        {
+          "name": "BASE_ACCESS_TOKEN_FILE",
+          "description": "Path to a file containing the BASE Personal Access Token"
+        },
+        {
+          "name": "BASE_MCP_MAX_RESULT_CHARS",
+          "description": "Maximum characters per tool result (1000-1000000)"
+        },
+        {
+          "name": "BASE_MCP_PROTECTED_CATEGORY_IDS",
+          "description": "Comma-separated category IDs protected from writes"
         }
       ],
       "identifier": "base-mcp-jp",
@@ -121,7 +143,7 @@
       "transport": {
         "type": "stdio"
       },
-      "version": "0.12.0"
+      "version": "0.25.0"
     }
   ]
 }

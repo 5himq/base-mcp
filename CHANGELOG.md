@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.25.0 (2026-12-13)
+- 候補225〜230: demand_forecast_plan / price_ladder_plan / customer_ltv_plan / seasonal_item_plan / revenue_concentration_plan / fulfillment_sla_plan（計画・実測のみ、個人情報なし。計138ツール）。候補231〜234は見送り
+
+## 0.24.0 (2026-12-13)
+- 候補215〜220: campaign_roi_plan / free_shipping_threshold_plan / assortment_gap_plan / inventory_turnover_plan / cohort_retention_plan / work_queue_plan（計画のみ、個人情報なし。計132ツール）。候補221〜224は見送り
+
+## 0.23.0 (2026-12-13)
+- 候補205〜210: operations_calendar_plan / bundle_candidate_plan / repeat_interval_plan / markdown_clearance_plan / launch_readiness_checklist / shipping_capacity_plan（計画・予測のみ、個人情報なし。計126ツール）。候補211〜214は見送り
+
+## 0.22.0 (2026-12-13)
+- 候補195〜200: packing_slips_masked / sales_goal_gap / price_change_simulator / stock_allocation_plan / catalog_backup_manifest / item_copy_fix_preview（検出ではなく成果物・計画・シミュレーション、全て読み取り/生成のみ、個人情報なし。計120ツール）。候補201〜204は見送り
+
+## 0.21.0 (2026-12-13)
+- 候補185〜190: sold_out_visible_items / zero_price_items / empty_categories / variation_price_spread / hidden_with_stock / dispatch_checklist（全て読み取りのみ、自動修正・実行なし、個人情報なし。計110ツール）。候補191〜194は見送り
+
+## 0.20.0 (2026-12-13)
+- 候補175〜180: stocktake_sheet / duplicate_identifiers / uncategorized_items / price_outliers / variation_stock_gaps / safe_write_plan（全て読み取り/計画のみ、自動修正・実行なし。計108ツール）。候補181〜184は見送り
+
+## 0.19.0 (2026-12-13)
+- 候補165〜170: reorder_suggestions / slow_moving_items / export_orders_masked / bulk_price_adjust_preview / item_health_check / duplicate_variation_names（全て読み取りのみ、個人情報なし）
+
+## 0.18.0 (2026-12-13)
+- 候補153〜160実装：BASE_ACCESS_TOKEN_FILE、--print-config対応クライアント追加、--self-test、import_item_csv_drafts、diff_catalog_preview、picking_list、BASE_MCP_PROTECTED_CATEGORY_IDS、BASE_MCP_MAX_RESULT_CHARS（計96ツール）。候補161〜164は見送り
+
+## 0.17.0 (2026-12-13)
+- 候補141〜148実装（分析の水増しではなく実用・安全・導入）：`--doctor`（設定診断・環境変数タイプミス検出・トークン非表示）、`--print-config`（クライアント別読み取り専用設定JSON）、`export_catalog`（JSON/CSV書き出し・数式インジェクション対策）、`clone_item_draft`（非公開複製・在庫既定0・商品コード非複製）、`adjust_stock`（expected_stock照合・競合/マイナス防止）、`validate_item_csv`（登録前CSV検証）、`BASE_MCP_PROTECTED_ITEM_IDS`（保護商品）、`BASE_MCP_MAX_WRITES_PER_SESSION`（書き込み上限）、`clear_cache`、`--verify-audit`（計93ツール）
+- 候補149〜152は秘密情報・副作用・供給網リスクで見送り（docs/limit-loop.md）
+
+## 0.16.0 (2026-12-13)
+- 候補131〜136実装：stock_level_distribution/price_ending_analysis/shipping_by_subtotal_band/inventory_by_visibility/variation_stock_distribution/title_keyword_frequency（計88ツール）。候補137〜140は公式API不在・個人情報面で見送り。
+
+## 0.15.0 (2026-12-13)
+- 候補121〜126実装：order_status_breakdown/cancellation_analysis/item_visibility_summary/image_coverage/title_length_distribution/variation_coverage（計82ツール）。候補127〜130は公式API不在・個人情報面で見送り。
+
+## 0.14.0 (2026-12-13)
+- 候補111〜116実装：order_value_distribution/shipping_fee_analysis/order_item_count_distribution/variation_imbalance/stock_concentration/description_length_distribution（計76ツール）。候補117〜120は公式API不在等で見送り。
+
+## 0.13.0 (2026-12-13)
+- 候補101〜106実装：item_data_quality/inventory_valuation/duplicate_items/price_distribution/fulfillment_aging/search_items_local（計70ツール）
+
 ## 0.12.0 (2026-12-13)
 - 安全性・信頼性の改善候補82〜100を番号順に実装（docs/limit-loop.md）
 - プロファイル競合防止：呼び出し開始時にclient/profileを固定し、危険操作は実行直前に再照合して切替があれば中止

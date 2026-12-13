@@ -16,10 +16,16 @@ import { startWebhookReceiver } from "./webhook-receiver.js";
 import { Scheduler, parseScheduleConfig } from "./scheduler.js";
 import { readFileSync } from "node:fs";
 import { parseCliArgs } from "./cli.js";
+import { buildDoctor, buildClientConfig, selfTestReport, type ConfigClient } from "./practical.js";
+import { verifyAuditChain } from "./dangerous.js";
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const cli = parseCliArgs(argv); // #91: 未知引数はfail-closed
+  if (cli.selfTest) { console.log(JSON.stringify(selfTestReport(SERVER_VERSION), null, 2)); return; }
+  if (cli.doctor) { console.log(JSON.stringify(buildDoctor(process.env), null, 2)); return; }
+  if (cli.printConfig) { console.log(JSON.stringify(buildClientConfig(cli.printConfig as ConfigClient, true), null, 2)); return; }
+  if (cli.verifyAudit) { const r = verifyAuditChain(cli.verifyAudit); console.log(JSON.stringify(r, null, 2)); if (!r.ok) process.exitCode = 1; return; }
   if (cli.version) {
     console.log(`${SERVER_NAME} ${SERVER_VERSION}`);
     return;
@@ -27,7 +33,7 @@ async function main(): Promise<void> {
   if (cli.help) {
     console.error(
       `${SERVER_NAME} v${SERVER_VERSION}\n` +
-        "使い方: base-mcp-jp [--mock] [--profile=<名前>] [--readonly] [--mask-pii] [--webhook-receiver] [--scheduler=<設定JSON>] [--version]\n" +
+        "使い方: base-mcp-jp [--mock] [--profile=<名前>] [--readonly] [--mask-pii] [--webhook-receiver] [--scheduler=<設定JSON>] [--doctor] [--self-test] [--print-config=<クライアント>] [--verify-audit=<ファイル>] [--version]\n" +
         "  --mock  実APIなし・トークン不要のモックモードで起動します（環境変数 BASE_MCP_MOCK=1|true でも可）。\n" +
         "          返るデータは全て架空のサンプルです。書き込みゲートは通常どおり維持されます。\n" +
         `  --profile=<名前>  業務別ツールプロファイル（${TOOL_PROFILES.join(" / ")}）。環境変数 BASE_MCP_TOOL_PROFILE でも可。\n` +
@@ -35,6 +41,10 @@ async function main(): Promise<void> {
         "  --mask-pii  全出力の個人情報を自動マスキングします（BASE_MCP_MASK_PII=1|true でも可）。\n" +
         "  --webhook-receiver  Webhook受信を 127.0.0.1 で併走させます（--webhook-port=<番号>、既定8787）。\n" +
         "  --scheduler=<設定JSON>  時間駆動の自律実行を併走させます（読み取り・集計・通知のみ、書き込み不可）。\n" +
+        "  --doctor  設定を診断して終了します（ネットワーク接続なし、トークン値は表示しません）。\n" +
+        "  --print-config=<claude-desktop|cursor|vscode|generic|codex|gemini-cli|cline|windsurf>  読み取り専用の設定JSONを表示して終了します。\n" +
+        "  --self-test  実API・トークンなしで自己診断して終了します。\n" +
+        "  --verify-audit=<ファイル>  監査ログのハッシュチェーンを検証して終了します。\n" +
         "  --version  バージョンを表示して終了します。Node.js 20以上が必要です。\n" +
         "通常起動には環境変数 BASE_ACCESS_TOKEN が必要です。",
     );

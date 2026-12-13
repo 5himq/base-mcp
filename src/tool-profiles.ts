@@ -16,7 +16,7 @@ export const TOOL_PROFILES = ["all", "readonly", "catalog", "orders", "analytics
 export type ToolProfile = (typeof TOOL_PROFILES)[number];
 
 /** 常に含める共通ツール（接続確認・診断・店舗プロファイル確認）。 */
-const COMMON = ["get_shop", "setup_diagnosis", "list_shop_profiles", "recommend_tools", "server_metrics", "shop_overview"] as const;
+const COMMON = ["get_shop", "setup_diagnosis", "list_shop_profiles", "recommend_tools", "server_metrics", "shop_overview", "clear_cache"] as const;
 
 /** 業務別ツール集合。all / readonly は別判定のためここには置かない。 */
 const PROFILE_TOOLS: Record<Exclude<ToolProfile, "all" | "readonly">, readonly string[]> = {
@@ -28,12 +28,13 @@ const PROFILE_TOOLS: Record<Exclude<ToolProfile, "all" | "readonly">, readonly s
     "reorder_variations", "create_upload_url", "add_item_image", "reorder_item_images",
     "update_category", "add_item_to_category", "reorder_item", "reorder_category",
     "bulk_update_stock", "bulk_create_item_drafts", "bulk_add_item_images",
+    "bulk_price_adjust_preview","item_health_check","duplicate_variation_names","stocktake_sheet","duplicate_identifiers","uncategorized_items","price_outliers","variation_stock_gaps","safe_write_plan","sold_out_visible_items","zero_price_items","empty_categories","variation_price_spread","hidden_with_stock","catalog_backup_manifest","item_copy_fix_preview","export_catalog", "validate_item_csv", "import_item_csv_drafts", "diff_catalog_preview", "clone_item_draft", "adjust_stock",
     "delete_item", "set_item_visibility", "delete_category", "delete_variation",
     "delete_item_image", "remove_item_from_category", "suggest_item_copy", "suggest_price",
   ],
   // 注文・発送まわり
   orders: [
-    "search_orders", "get_order", "list_delivery_companies", "set_shop_memo",
+    "search_orders", "get_order", "picking_list","reorder_suggestions","slow_moving_items","export_orders_masked","dispatch_checklist","packing_slips_masked","stock_allocation_plan", "list_delivery_companies", "set_shop_memo",
     "notify_undispatched", "dispatch_order", "cancel_order", "update_order_amounts",
     "update_order_customer_email", "update_order_shipping_address",
     "update_order_delivery_datetime",
@@ -44,6 +45,7 @@ const PROFILE_TOOLS: Record<Exclude<ToolProfile, "all" | "readonly">, readonly s
     "best_sellers", "category_insights", "campaign_report", "seasonal_forecast",
     "sales_report", "competitor_price_check", "dormant_customers",
     "notify_daily_sales", "notify_low_stock", "low_stock_items",
+    "item_data_quality","inventory_valuation","duplicate_items","price_distribution","fulfillment_aging","search_items_local","variation_imbalance","stock_concentration","description_length_distribution","order_value_distribution","shipping_fee_analysis","order_item_count_distribution","order_status_breakdown","cancellation_analysis","item_visibility_summary","image_coverage","title_length_distribution","variation_coverage","stock_level_distribution","price_ending_analysis","shipping_by_subtotal_band","inventory_by_visibility","variation_stock_distribution","title_keyword_frequency","sales_goal_gap","price_change_simulator",
   ],
   // 告知・集客まわり
   marketing: [

@@ -76,13 +76,19 @@ export async function runBulk<T>(items: T[], fn: (item: T, i: number) => Promise
   return { total: items.length, succeeded, failed: items.length - succeeded, partial: succeeded > 0 && succeeded < items.length, results };
 }
 const TOOL_HINTS: Array<[RegExp, string[]]> = [
-  [/売上|sales/, ["sales_summary", "sales_report", "best_sellers"]],
+  [/売上|sales/, ["sales_summary", "sales_report", "best_sellers", "order_value_distribution"]],
+  [/送料/, ["shipping_fee_analysis"]],
+  [/まとめ買い|点数/, ["order_item_count_distribution"]],
   [/未発送|発送|注文/, ["search_orders", "notify_undispatched", "get_order"]],
   [/在庫|売り切れ/, ["low_stock_items", "list_items", "bulk_update_stock"]],
   [/商品.*(説明|コピー|文章)/, ["suggest_item_copy", "get_item"]],
   [/価格|値段/, ["suggest_price", "competitor_price_check"]],
   [/改善|分析|インサイト/, ["shop_insights", "shop_overview", "category_insights"]],
   [/カテゴリ/, ["list_categories", "category_insights"]],
+  [/書き出し|バックアップ|移行|棚卸し|CSV/, ["export_catalog", "validate_item_csv"]],
+  [/複製|コピー|クローン/, ["clone_item_draft", "create_item_draft"]],
+  [/入荷|在庫.*(増|減|調整)/, ["adjust_stock", "update_stock", "low_stock_items"]],
+  [/最新.*(取得|状態)|キャッシュ/, ["clear_cache", "shop_overview"]],
   [/顧客|リピート/, ["customer_insights", "dormant_customers"]],
 ];
 export function recommendTools(query: string): string[] {
