@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0 (2026-12-13)
+- 残り12エンドポイントを危険操作として実装し、公式全37件中37件に到達（計54ツール＋Prompts8件、テスト58件）
+- 危険操作は既定で全て無効。実行にはグループ別フラグ（削除／公開切替／キャンセル・発送／個人情報更新）＋`BASE_MCP_ENABLE_WRITE=1`＋`confirm: true`＋`confirm_target_id` への対象IDの正確な再入力が必須。省略時は現在状態と差分・影響のプレビューだけ返す
+- 注文系の入出力は常にマスキングし、監査ログ（時刻・ツール・グループ・対象ID・結果のみ）にも個人情報・伝票番号・コメントを残さない。204応答では再送せず状態確認を案内
+- 設計書 `docs/design-dangerous-ops.md` と、限界ループ候補46件の一覧 `docs/limit-loop.md` を追加
+
 ## 0.5.0 (2026-12-13)
 - 名前を `base-mcp-jp` に全部統一（リポジトリ・Pages・npm・レジストリ名）、SEO参照を新URLへ更新
 - 種類・画像・カテゴリ編集を追加：`add_variation`・`update_variation`・`reorder_variations`・`create_upload_url`・`add_item_image`・`reorder_item_images`・`update_category`・`add_item_to_category`・`reorder_item`・`reorder_category`（全て要有効化＋confirm、dry-run既定）

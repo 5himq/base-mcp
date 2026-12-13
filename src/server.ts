@@ -1,17 +1,29 @@
 /**
- * BASE向け日本語MCPサーバー（読み取り専用）。
+ * BASE向け日本語MCPサーバー。
  *
  * 設計原則:
  * - ローカル実行（stdio）。Personal Access Token は利用者のPC内だけに置き、
  *   第三者クラウドに預けない。
- * - 読み取り専用ツールのみ。書き込み系（商品作成・更新・削除・発送・
- *   キャンセル等）は未実装で、設計メモ（docs/design-notes.md）に残す。
- * - 注文者情報はマスキング既定。明示指定時のみそのまま返す。
+ * - 読み取りは既定で有効。書き込みは BASE_MCP_ENABLE_WRITE=1 と confirm:true
+ *   が必要で、省略時は dry-run プレビューだけ返す。
+ * - 危険操作（削除・公開切替・キャンセル・発送・個人情報更新）は
+ *   グループ別フラグ＋対象ID一致確認＋監査ログ付き（docs/design-dangerous-ops.md）。
+ *   既定は全て無効。
+ * - 注文者情報はマスキング既定。解除は BASE_MCP_UNMASK=1 許可時のみ。
+ *   危険操作ツールの出力では解除しない。
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { BaseClient, BaseApiError } from "./client.js";
 import { maskPersonalInfo } from "./masking.js";
+import {
+  DANGER_GROUP_ENV,
+  DANGER_GROUP_LABEL,
+  dangerGate,
+  defaultAuditLog,
+  type AuditLogFn,
+  type DangerGroup,
+} from "./dangerous.js";
 import { summarizeSales, findLowStock, analyzeShop, findUndispatched, analyzeCustomers, analyzeBestSellers, analyzeCategories, analyzeCampaign, analyzeSeasonality, buildSalesReport, type OrderSummaryLike, type ItemLike, type OrderDetailLike } from "./analysis.js";
 import { sendWebhook } from "./webhook.js";
 import { suggestItemCopy, suggestPrice } from "./suggest.js";
@@ -19,7 +31,7 @@ import { createHash } from "node:crypto";
 import { compactValue } from "./compact.js";
 
 export const SERVER_NAME = "base-mcp-jp";
-export const SERVER_VERSION = "0.5.0";
+export const SERVER_VERSION = "0.6.0";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -47,10 +59,13 @@ const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: tr
 export interface ServerOptions {
   /** 多店舗用にトークンからクライアントを作る工場（テスト時に差し替える）。 */
   clientFactory?: (token: string) => BaseClient;
+  /** 危険操作の監査ログ出力先（テスト用差し替え）。 */
+  auditLog?: AuditLogFn;
 }
 
 export function createServer(client: BaseClient, options: ServerOptions = {}): McpServer {
   const clientFactory = options.clientFactory ?? ((token: string) => new BaseClient({ token }));
+  const auditLog = options.auditLog ?? defaultAuditLog;
 
   async function fetchItems(c: BaseClient, maxItems: number): Promise<ItemLike[]> {
     const items: ItemLike[] = [];
@@ -986,7 +1001,7 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
 
   server.registerTool("add_item_to_category", {
     title: "カテゴリに商品を追加（要有効化）",
-    description: "カテゴリに商品を1件追加します。既に登録済みでも成功します。外す操作は未公開です。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
+    description: "カテゴリに商品を1件追加します。既に登録済みでも成功します。外す操作は remove_item_from_category（危険操作・既定無効）です。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
     inputSchema: { category_id: z.number().int().min(1), item_id: z.number().int().min(1), confirm: z.boolean().optional() },
     annotations: writeAnn,
   }, async (args) => { try {
@@ -1073,6 +1088,455 @@ export function createServer(client: BaseClient, options: ServerOptions = {}): M
     }
     return ok({ dry_run: false, succeeded: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results });
   } catch (e) { return err(e); } });
+
+
+  // ---- 危険操作12件（v0.6.0、docs/design-dangerous-ops.md） ----
+  // 共通: 現在状態を取得してプレビューを作り、confirm:true と
+  // confirm_target_id の完全一致とグループ別フラグがそろったときだけ実行する。
+  // 注文系の入出力は常にマスキングし、監査ログに対象ID以外を残さない。
+  const dangerAnn = { readOnlyHint: false, destructiveHint: true, openWorldHint: true } as const;
+  const runDangerous = async (opts: {
+    group: DangerGroup;
+    tool: string;
+    targetId: string;
+    confirm?: boolean;
+    confirmTargetId?: string;
+    preview: Record<string, unknown>;
+    execute: () => Promise<unknown>;
+    noBodyNote?: string;
+  }) => {
+    const preview = {
+      tool: opts.tool,
+      group: DANGER_GROUP_LABEL[opts.group],
+      target_id: opts.targetId,
+      required_env: ["BASE_MCP_ENABLE_WRITE=1", `${DANGER_GROUP_ENV[opts.group]}=1`],
+      required_confirm_target_id: opts.targetId,
+      ...opts.preview,
+    };
+    if (!opts.confirm) {
+      return ok({ dry_run: true, executed: false, ...preview });
+    }
+    const blocked = dangerGate(opts.group, process.env.BASE_MCP_ENABLE_WRITE === "1", process.env, opts.targetId, opts.confirmTargetId);
+    if (blocked) {
+      return ok({ dry_run: false, executed: false, blocked_reason: blocked, ...preview });
+    }
+    try {
+      const result = await opts.execute();
+      const noBody = result === undefined || result === null;
+      auditLog({
+        ts: new Date().toISOString(),
+        tool: opts.tool,
+        group: opts.group,
+        target_id: opts.targetId,
+        result: noBody ? "executed_no_body" : "executed",
+      });
+      return ok({
+        executed: true,
+        tool: opts.tool,
+        target_id: opts.targetId,
+        ...(noBody
+          ? { note: opts.noBodyNote ?? "成功しました（レスポンス本文なし）。同じリクエストを再送せず、対象を取得して状態を確認してください。" }
+          : { result }),
+      });
+    } catch (e) {
+      auditLog({
+        ts: new Date().toISOString(),
+        tool: opts.tool,
+        group: opts.group,
+        target_id: opts.targetId,
+        result: "failed",
+      });
+      throw e;
+    }
+  };
+
+  const dangerDesc = (group: DangerGroup, body: string, reversibility: string, scopes: string) =>
+    `【危険】${DANGER_GROUP_LABEL[group]}。${body} 取り消し: ${reversibility} ` +
+    `実行には BASE_MCP_ENABLE_WRITE=1 と ${DANGER_GROUP_ENV[group]}=1、confirm:true、` +
+    `confirm_target_id への対象IDの正確な再入力が必要です（省略時は現在状態と影響のプレビューだけ返します）。` +
+    `必要なスコープ: ${scopes}。`;
+
+  const confirmArgs = {
+    confirm: z.boolean().optional().describe("trueで実行。省略・falseはプレビュー（dry-run）"),
+    confirm_target_id: z.string().optional().describe("対象IDの明示一致確認。プレビューの required_confirm_target_id を正確に再入力"),
+  };
+
+  const unwrap = (data: unknown, key: string): Record<string, unknown> | undefined => {
+    if (data === null || typeof data !== "object") return undefined;
+    const obj = data as Record<string, unknown>;
+    const inner = obj[key];
+    return (inner !== null && typeof inner === "object" ? inner : obj) as Record<string, unknown>;
+  };
+  const fetchItemRaw = async (itemId: number) => ({ item: unwrap(await client.get(`/api/items/${itemId}`), "item") });
+  const fetchCategoryRaw = async (categoryId: number) => ({ category: unwrap(await client.get(`/api/item_categories/${categoryId}`), "category") });
+  const fetchOrderRaw = async (uniqueKey: string) => ({ order: unwrap(await client.get(`/api/orders/${encodeURIComponent(uniqueKey)}`), "order") });
+  const orderLines = (order: Record<string, unknown>) =>
+    (Array.isArray(order.lines) ? order.lines : []) as Array<Record<string, unknown>>;
+  const orderPreview = (order: Record<string, unknown>, lineIds?: number[]) => ({
+    unique_key: order.unique_key,
+    status: order.status,
+    total: (order.amounts as Record<string, unknown> | undefined)?.total ?? order.total,
+    payment_method: (order.payment as Record<string, unknown> | undefined)?.method ?? order.payment_method,
+    ordered_at: order.ordered_at,
+    lines: orderLines(order).map((l) => ({
+      id: l.id,
+      title: l.title,
+      status: l.status,
+      price: l.price,
+      amount: l.amount,
+      ...(lineIds ? { targeted: lineIds.includes(Number(l.id)) } : {}),
+    })),
+    customer_masked: maskPersonalInfo(order.customer ?? null),
+  });
+  const requireOrderLines = (order: Record<string, unknown>, lineIds: number[]) => {
+    const ids = orderLines(order).map((l) => Number(l.id));
+    const missing = lineIds.filter((id) => !ids.includes(id));
+    if (missing.length > 0) {
+      throw new Error(`注文に存在しない明細IDがあります: ${missing.join(", ")}（注文の明細ID: ${ids.join(", ")}）`);
+    }
+  };
+  const noBodyOrderNote =
+    "成功しましたが注文本体は返りませんでした（204）。同じリクエストを再送せず、get_order で注文状態を確認してください。";
+
+  server.registerTool("delete_item", {
+    title: "商品削除",
+    description: dangerDesc("delete", "商品を削除します。種類・画像・カテゴリ付けも失われます。", "不可（復元できません）", "items.read / items.delete"),
+    annotations: dangerAnn,
+    inputSchema: { item_id: z.number().int().positive(), ...confirmArgs },
+  }, async ({ item_id, confirm, confirm_target_id }) => {
+    const { item } = await fetchItemRaw(item_id);
+    if (!item) throw new Error(`商品が見つかりません: item_id=${item_id}`);
+    return runDangerous({
+      group: "delete", tool: "delete_item", targetId: String(item_id), confirm, confirmTargetId: confirm_target_id,
+      preview: {
+        current: { id: item.id, title: item.title ?? item.name, visible: item.visible, price: item.price, stock: item.stock,
+          variations: Array.isArray(item.variations) ? item.variations.length : undefined,
+          images: Array.isArray(item.images) ? item.images.length : undefined,
+          categories: Array.isArray(item.categories) ? item.categories.length : undefined },
+        impact: ["商品・種類・画像・カテゴリ付けが削除され、復元できません"],
+        reversibility: "不可",
+      },
+      execute: () => client.delete(`/api/items/${item_id}`),
+    });
+  });
+
+  server.registerTool("set_item_visibility", {
+    title: "商品の公開・非公開切替",
+    description: dangerDesc("publish", "商品の公開状態を切り替えます。公開するとショップに表示され購入可能になります。", "可（再切替で戻せます）", "items.read / items.publish"),
+    annotations: dangerAnn,
+    inputSchema: { item_id: z.number().int().positive(), visible: z.boolean().describe("trueで公開、falseで非公開"), ...confirmArgs },
+  }, async ({ item_id, visible, confirm, confirm_target_id }) => {
+    const { item } = await fetchItemRaw(item_id);
+    if (!item) throw new Error(`商品が見つかりません: item_id=${item_id}`);
+    return runDangerous({
+      group: "publish", tool: "set_item_visibility", targetId: String(item_id), confirm, confirmTargetId: confirm_target_id,
+      preview: {
+        current: { id: item.id, title: item.title ?? item.name, visible: item.visible },
+        proposed: { visible },
+        impact: [visible ? "ショップに公開され、購入可能になります" : "非公開になり、購入できなくなります",
+          ...(item.visible === visible ? ["既に同じ状態です（実行しても変化しません）"] : [])],
+        reversibility: "可",
+      },
+      execute: () => client.put(`/api/items/${item_id}/visibility`, { visible }),
+    });
+  });
+
+  server.registerTool("delete_category", {
+    title: "カテゴリ削除",
+    description: dangerDesc("delete", "カテゴリを削除します。付けられていた商品との関連も外れます。", "不可（カテゴリ自体は復元できません）", "items.read / item_categories.write"),
+    annotations: dangerAnn,
+    inputSchema: { category_id: z.number().int().positive(), ...confirmArgs },
+  }, async ({ category_id, confirm, confirm_target_id }) => {
+    const { category } = await fetchCategoryRaw(category_id);
+    if (!category) throw new Error(`カテゴリが見つかりません: category_id=${category_id}`);
+    return runDangerous({
+      group: "delete", tool: "delete_category", targetId: String(category_id), confirm, confirmTargetId: confirm_target_id,
+      preview: {
+        current: { id: category.id, name: category.name },
+        impact: ["カテゴリが削除され、商品との関連も外れます。商品自体は削除されません"],
+        reversibility: "不可",
+      },
+      execute: () => client.delete(`/api/item_categories/${category_id}`),
+    });
+  });
+
+  server.registerTool("delete_variation", {
+    title: "種類削除",
+    description: dangerDesc("delete", "商品の種類（色・サイズ等）を削除します。その種類の在庫も失われます。", "不可", "items.read / items.update"),
+    annotations: dangerAnn,
+    inputSchema: { item_id: z.number().int().positive(), variation_id: z.number().int().positive(), ...confirmArgs },
+  }, async ({ item_id, variation_id, confirm, confirm_target_id }) => {
+    const data = (await client.get(`/api/items/${item_id}/variations`)) as { variations?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
+    const variation = (Array.isArray(data) ? data : data.variations ?? []).find((v) => Number(v.id) === variation_id);
+    if (!variation) throw new Error(`種類が見つかりません: item_id=${item_id}, variation_id=${variation_id}`);
+    return runDangerous({
+      group: "delete", tool: "delete_variation", targetId: `${item_id}:${variation_id}`, confirm, confirmTargetId: confirm_target_id,
+      preview: {
+        current: { item_id, variation_id, name: variation.name, stock: variation.stock },
+        impact: ["種類とその在庫が削除され、復元できません"],
+        reversibility: "不可",
+      },
+      execute: () => client.delete(`/api/items/${item_id}/variations/${variation_id}`),
+    });
+  });
+
+  server.registerTool("delete_item_image", {
+    title: "商品画像削除",
+    description: dangerDesc("delete", "商品画像を削除します。", "不可（再アップロードが必要です）", "items.read / items.update"),
+    annotations: dangerAnn,
+    inputSchema: { item_id: z.number().int().positive(), image_id: z.number().int().positive(), ...confirmArgs },
+  }, async ({ item_id, image_id, confirm, confirm_target_id }) => {
+    const data = (await client.get(`/api/items/${item_id}/images`)) as { images?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
+    const image = (Array.isArray(data) ? data : data.images ?? []).find((i) => Number(i.id) === image_id);
+    if (!image) throw new Error(`画像が見つかりません: item_id=${item_id}, image_id=${image_id}`);
+    return runDangerous({
+      group: "delete", tool: "delete_item_image", targetId: `${item_id}:${image_id}`, confirm, confirmTargetId: confirm_target_id,
+      preview: {
+        current: { item_id, image_id, url: image.url },
+        impact: ["画像が削除されます。戻すには再アップロードが必要です"],
+        reversibility: "不可",
+      },
+      execute: () => client.delete(`/api/items/${item_id}/images/${image_id}`),
+    });
+  });
+
+  server.registerTool("remove_item_from_category", {
+    title: "カテゴリから商品を外す",
+    description: dangerDesc("delete", "カテゴリから商品を外します。商品自体は削除されません。", "可（add_item_to_category で戻せます）", "items.read / items.update"),
+    annotations: dangerAnn,
+    inputSchema: { category_id: z.number().int().positive(), item_id: z.number().int().positive(), ...confirmArgs },
+  }, async ({ category_id, item_id, confirm, confirm_target_id }) => {
+    const { category } = await fetchCategoryRaw(category_id);
+    if (!category) throw new Error(`カテゴリが見つかりません: category_id=${category_id}`);
+    const { item } = await fetchItemRaw(item_id);
+    if (!item) throw new Error(`商品が見つかりません: item_id=${item_id}`);
+    const cats = (Array.isArray(item.categories) ? item.categories : []) as Array<Record<string, unknown>>;
+    const member = cats.some((c) => Number(c.id) === category_id);
+    return runDangerous({
+      group: "delete", tool: "remove_item_from_category", targetId: `${category_id}:${item_id}`, confirm, confirmTargetId: confirm_target_id,
+      preview: {
+        current: { category_id, category_name: category.name, item_id, item_title: item.title ?? item.name, member },
+        impact: [member ? "商品がこのカテゴリから外れます（商品自体は残ります）" : "商品はこのカテゴリに付いていません（実行しても変化しない可能性があります）"],
+        reversibility: "可",
+      },
+      execute: () => client.delete(`/api/item_categories/${category_id}/items/${item_id}`),
+    });
+  });
+
+  server.registerTool("dispatch_order", {
+    title: "注文発送",
+    description: dangerDesc("dispatch_cancel", "注文明細を発送済みにします。購入者へ発送通知メールが送られ、後払い等の決済が確定します。部分発送が可能です。伝票番号・コメントは監査ログに残しません。", "不可（発送通知と決済確定は取り消せません）", "orders.read / orders.dispatch"),
+    annotations: dangerAnn,
+    inputSchema: {
+      unique_key: z.string().min(1),
+      order_line_ids: z.array(z.number().int().positive()).min(1).describe("発送する注文明細ID（1件以上）"),
+      delivery_company_id: z.number().int().positive().optional(),
+      tracking_number: z.string().max(255).optional(),
+      comment: z.string().max(1000).optional(),
+      ...confirmArgs,
+    },
+  }, async ({ unique_key, order_line_ids, delivery_company_id, tracking_number, comment, confirm, confirm_target_id }) => {
+    const { order } = await fetchOrderRaw(unique_key);
+    if (!order) throw new Error(`注文が見つかりません: unique_key=${unique_key}`);
+    requireOrderLines(order, order_line_ids);
+    return runDangerous({
+      group: "dispatch_cancel", tool: "dispatch_order", targetId: unique_key, confirm, confirmTargetId: confirm_target_id,
+      preview: {
+        current: orderPreview(order, order_line_ids),
+        proposed: { order_line_ids, delivery_company_id: delivery_company_id ?? null,
+          has_tracking_number: Boolean(tracking_number), has_comment: Boolean(comment) },
+        impact: ["購入者へ発送通知メールが送信されます", "後払い等の決済が確定します", "対象明細が発送済みになります"],
+        reversibility: "不可",
+      },
+      execute: async () => {
+        const res = await client.post(`/api/orders/${encodeURIComponent(unique_key)}/dispatch`, {
+          order_line_ids,
+          ...(delivery_company_id !== undefined ? { delivery_company_id } : {}),
+          ...(tracking_number !== undefined ? { tracking_number } : {}),
+          ...(comment !== undefined ? { comment } : {}),
+        });
+        return res === undefined || res === null ? res : maskPersonalInfo(res);
+      },
+      noBodyNote: noBodyOrderNote,
+    });
+  });
+
+  server.registerTool("cancel_order", {
+    title: "注文キャンセル",
+    description: dangerDesc("dispatch_cancel", "注文明細をキャンセルします。決済がキャンセルされ、購入者へキャンセル通知メールが送られます。部分キャンセルは代引き等一部の決済手段に限られ、それ以外は未発送明細を全て指定する必要があります。", "不可", "orders.read / orders.cancel"),
+    annotations: dangerAnn,
+    inputSchema: {
+      unique_key: z.string().min(1),
+      order_line_ids: z.array(z.number().int().positive()).min(1).describe("キャンセルする注文明細ID（1件以上）"),
+      ...confirmArgs,
+    },
+  }, async ({ unique_key, order_line_ids, confirm, confirm_target_id }) => {
+    const { order } = await fetchOrderRaw(unique_key);
+    if (!order) throw new Error(`注文が見つかりません: unique_key=${unique_key}`);
+    requireOrderLines(order, order_line_ids);
+    return runDangerous({
+      group: "dispatch_cancel", tool: "cancel_order", targetId: unique_key, confirm, confirmTargetId: confirm_target_id,
+      preview: {
+        current: orderPreview(order, order_line_ids),
+        proposed: { order_line_ids },
+        impact: ["決済がキャンセルされます", "購入者へキャンセル通知メールが送信されます",
+          "部分キャンセルは決済手段により制限されます（代引き等以外は未発送明細を全て指定）"],
+        reversibility: "不可",
+      },
+      execute: async () => {
+        const res = await client.post(`/api/orders/${encodeURIComponent(unique_key)}/cancel`, { order_line_ids });
+        return res === undefined || res === null ? res : maskPersonalInfo(res);
+      },
+      noBodyNote: noBodyOrderNote,
+    });
+  });
+
+  server.registerTool("update_order_amounts", {
+    title: "注文内容（明細・金額）更新",
+    description: dangerDesc("order_personal_update", "注文の明細・送料・金額調整を全置換で更新します。全明細の指定が必須で、数量0の明細はキャンセルされます。金額が同じでもショップと購入者へ変更メールが送られ、決済金額も変更される場合があります。", "一部可（変更メールと決済金額変更は取り消せません）", "orders.read / orders.update"),
+    annotations: dangerAnn,
+    inputSchema: {
+      unique_key: z.string().min(1),
+      lines: z.array(z.object({
+        id: z.number().int().positive(),
+        price: z.number().int().min(0),
+        amount: z.number().int().min(0).describe("数量。0でその明細をキャンセル"),
+        shipping_fee: z.number().int().min(0),
+        options: z.array(z.object({ option_id: z.number().int().positive(), price: z.number().int().min(0) })),
+      })).min(1),
+      shipping_lines: z.array(z.object({
+        order_line_ids: z.array(z.number().int().positive()),
+        shipping_fee: z.number().int().min(0),
+      })).describe("明細グループ送料。使わない注文は空配列"),
+      amounts: z.object({
+        shipping_fee: z.number().int().min(0),
+        coupon_discount: z.object({ amount: z.number().int().min(0) }),
+        adjustment: z.object({ amount: z.number().int().max(0).describe("金額調整（0以下）") }),
+      }),
+      ...confirmArgs,
+    },
+  }, async ({ unique_key, lines, shipping_lines, amounts, confirm, confirm_target_id }) => {
+    const { order } = await fetchOrderRaw(unique_key);
+    if (!order) throw new Error(`注文が見つかりません: unique_key=${unique_key}`);
+    const currentIds = orderLines(order).map((l) => Number(l.id)).sort((a, b) => a - b);
+    const proposedIds = lines.map((l) => l.id).sort((a, b) => a - b);
+    if (JSON.stringify(currentIds) !== JSON.stringify(proposedIds)) {
+      throw new Error(`全明細の指定が必要です。現在の明細ID: ${currentIds.join(", ")} / 指定: ${proposedIds.join(", ")}`);
+    }
+    const proposedSubtotal = lines.reduce((sum, l) => sum + l.price * l.amount + l.shipping_fee +
+      l.options.reduce((s2, o) => s2 + o.price * l.amount, 0), 0);
+    return runDangerous({
+      group: "order_personal_update", tool: "update_order_amounts", targetId: unique_key, confirm, confirmTargetId: confirm_target_id,
+      preview: {
+        current: orderPreview(order),
+        proposed: { lines, shipping_lines, amounts, proposed_lines_subtotal: proposedSubtotal },
+        impact: ["ショップと購入者へ注文金額変更メールが送信されます（金額が同じでも送信）",
+          "決済手段・注文状態により決済金額が変更されます", "数量0の明細はキャンセルされます"],
+        reversibility: "一部可",
+      },
+      execute: async () => {
+        const res = await client.put(`/api/orders/${encodeURIComponent(unique_key)}`, { lines, shipping_lines, amounts });
+        return res === undefined || res === null ? res : maskPersonalInfo(res);
+      },
+      noBodyNote: noBodyOrderNote,
+    });
+  });
+
+  server.registerTool("update_order_customer_email", {
+    title: "注文メールアドレス更新",
+    description: dangerDesc("order_personal_update", "注文の購入者メールアドレスを変更します。氏名・住所は変更しません。ショップと購入者へ変更通知メールが送られます。新しいメールアドレスは表示・監査ログではマスキングされます。", "一部可（通知メールは取り消せません）", "orders.read / orders.update"),
+    annotations: dangerAnn,
+    inputSchema: {
+      unique_key: z.string().min(1),
+      mail_address: z.string().email().max(255),
+      ...confirmArgs,
+    },
+  }, async ({ unique_key, mail_address, confirm, confirm_target_id }) => {
+    const { order } = await fetchOrderRaw(unique_key);
+    if (!order) throw new Error(`注文が見つかりません: unique_key=${unique_key}`);
+    return runDangerous({
+      group: "order_personal_update", tool: "update_order_customer_email", targetId: unique_key, confirm, confirmTargetId: confirm_target_id,
+      preview: {
+        current: orderPreview(order),
+        proposed: maskPersonalInfo({ mail_address }),
+        impact: ["ショップと購入者へメールアドレス変更通知が送信されます", "以後の注文連絡は新しいアドレスへ送られます"],
+        reversibility: "一部可",
+      },
+      execute: async () => {
+        const res = await client.put(`/api/orders/${encodeURIComponent(unique_key)}/customer`, { mail_address });
+        return res === undefined || res === null ? res : maskPersonalInfo(res);
+      },
+      noBodyNote: noBodyOrderNote,
+    });
+  });
+
+  server.registerTool("update_order_shipping_address", {
+    title: "注文配送先更新",
+    description: dangerDesc("order_personal_update", "注文の配送先（氏名・住所・電話）を変更します。配送先の国は変更できません。ショップと購入者へお届け先変更メールが送られます。入力値は表示・監査ログではマスキングされます。", "一部可（通知メールは取り消せません）", "orders.read / orders.update"),
+    annotations: dangerAnn,
+    inputSchema: {
+      unique_key: z.string().min(1),
+      name_first: z.string().min(1),
+      name_last: z.string().min(1),
+      zip_code: z.string().min(1),
+      prefecture: z.string().min(1),
+      address: z.string().min(1),
+      address2: z.string().describe("建物名等。無ければ空文字"),
+      tel: z.string().min(1),
+      ...confirmArgs,
+    },
+  }, async ({ unique_key, name_first, name_last, zip_code, prefecture, address, address2, tel, confirm, confirm_target_id }) => {
+    const { order } = await fetchOrderRaw(unique_key);
+    if (!order) throw new Error(`注文が見つかりません: unique_key=${unique_key}`);
+    const body = {
+      name: { first: name_first, last: name_last },
+      address: { zip_code, prefecture, address, address2, tel },
+    };
+    return runDangerous({
+      group: "order_personal_update", tool: "update_order_shipping_address", targetId: unique_key, confirm, confirmTargetId: confirm_target_id,
+      preview: {
+        current: orderPreview(order),
+        proposed: maskPersonalInfo(body),
+        impact: ["ショップと購入者へお届け先変更メールが送信されます", "配送先の国は変更できません"],
+        reversibility: "一部可",
+      },
+      execute: async () => {
+        const res = await client.put(`/api/orders/${encodeURIComponent(unique_key)}/shipping`, body);
+        return res === undefined || res === null ? res : maskPersonalInfo(res);
+      },
+      noBodyNote: noBodyOrderNote,
+    });
+  });
+
+  server.registerTool("update_order_delivery_datetime", {
+    title: "配送希望日時更新",
+    description: dangerDesc("order_personal_update", "注文の配送希望日・時間帯を変更します。両方nullで希望を解除できます。ショップと購入者へ変更通知メールが送られます。時間帯は開始・終了時刻を連結した4桁（例: 1214）です。", "一部可（通知メールは取り消せません）", "orders.read / orders.update"),
+    annotations: dangerAnn,
+    inputSchema: {
+      unique_key: z.string().min(1),
+      delivery_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe("YYYY-MM-DD。nullで解除"),
+      delivery_time_zone: z.string().regex(/^\d{4}$/).nullable().optional().describe("例: 1214。nullで解除"),
+      ...confirmArgs,
+    },
+  }, async ({ unique_key, delivery_date, delivery_time_zone, confirm, confirm_target_id }) => {
+    const { order } = await fetchOrderRaw(unique_key);
+    if (!order) throw new Error(`注文が見つかりません: unique_key=${unique_key}`);
+    const body = { delivery_date: delivery_date ?? null, delivery_time_zone: delivery_time_zone ?? null };
+    return runDangerous({
+      group: "order_personal_update", tool: "update_order_delivery_datetime", targetId: unique_key, confirm, confirmTargetId: confirm_target_id,
+      preview: {
+        current: { ...orderPreview(order), delivery_date: order.delivery_date ?? null, delivery_time_zone: order.delivery_time_zone ?? null },
+        proposed: body,
+        impact: ["ショップと購入者へ配送希望日時変更メールが送信されます"],
+        reversibility: "一部可",
+      },
+      execute: async () => {
+        const res = await client.put(`/api/orders/${encodeURIComponent(unique_key)}/delivery`, body);
+        return res === undefined || res === null ? res : maskPersonalInfo(res);
+      },
+      noBodyNote: noBodyOrderNote,
+    });
+  });
 
   server.registerPrompt("daily_sales_report", { description: "今日の売上・未発送をまとめる" }, async () => ({
     messages: [{ role: "user", content: { type: "text", text: "sales_summaryで直近7日の売上を集計し、未発送注文があれば一覧で教えてください。" } }],

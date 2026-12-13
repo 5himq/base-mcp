@@ -10,10 +10,10 @@ English version: [README.en.md](README.en.md)
 
 - **日本語ファースト**：ツール説明・エラー案内・セットアップ手順をすべて日本語で完備しています。「いつ使うか」まで説明に書いてあるので、AIがツールを正しく選びやすくなります。
 - **ローカル実行でトークンを預けない**：stdio トランスポートであなたのPC内だけで動きます。Personal Access Token を第三者クラウドに渡す必要がありません。
-- **読み取り専用デフォルト＋個人情報マスキング**：初期版は読み取り専用ツールのみ。注文者情報（氏名・住所・電話・メール）は既定でマスキングされ、明示指定したときだけ表示されます。
+- **読み取り既定＋個人情報マスキング**：注文者情報（氏名・住所・電話・メール）は既定でマスキングされ、環境変数で許可したときだけ表示されます。削除・公開切替・発送・キャンセル等の危険操作は既定で全て無効です。
 - **分析ワークフロー**：BASE API にない売上集計（日別・決済手段別・未発送一覧）と在庫僅少抽出をローカル計算で補います。同人・クリエイターのイベント前在庫チェックや未発送見落とし防止に使えます。
 
-## できること（v0.5.0・42ツール＋Prompts8件）
+## できること（v0.6.0・54ツール＋Prompts8件、公式37エンドポイント中37件実装）
 
 ![デモ](docs/demo.gif)
 
@@ -53,8 +53,12 @@ English version: [README.en.md](README.en.md)
 | `update_category` / `add_item_to_category` | カテゴリ編集・商品付け（要有効化） | `item_categories.write` / `items.update` |
 | `reorder_item` / `reorder_category` | 商品・カテゴリの並び順変更（要有効化） | `items.update` / `item_categories.write` |
 | `bulk_update_stock` / `bulk_create_item_drafts` | 在庫一括設定（最大50件）・下書き一括作成（最大20件、要有効化） | `items.update` / `items.create` |
+| `delete_item` / `delete_category` / `delete_variation` / `delete_item_image` / `remove_item_from_category` | 【危険】削除系（既定無効、対象ID一致確認必須） | `items.delete` 他 |
+| `set_item_visibility` | 【危険】商品の公開・非公開切替（既定無効） | `items.publish` |
+| `dispatch_order` / `cancel_order` | 【危険】注文発送・キャンセル（既定無効、購入者へメール送信） | `orders.dispatch` / `orders.cancel` |
+| `update_order_amounts` / `update_order_customer_email` / `update_order_shipping_address` / `update_order_delivery_datetime` | 【危険】注文内容・メール・配送先・配送希望日時の更新（既定無効、マスキング維持） | `orders.update` |
 
-書き込みは商品下書き作成（非公開固定）・在庫設定・商品編集・種類・画像・カテゴリ・並び順・一括操作・ショップメモで、全て環境変数 `BASE_MCP_ENABLE_WRITE=1` と `confirm: true` の二段階が必要です（省略時はプレビュー）。削除・公開切替・発送・キャンセルは意図的に未公開です。全37エンドポイントの対応状況は [docs/api-coverage.md](docs/api-coverage.md)、設計方針は [docs/design-notes.md](docs/design-notes.md) を参照してください。
+書き込みは全て環境変数 `BASE_MCP_ENABLE_WRITE=1` と `confirm: true` が必要です（省略時は現在状態と影響のプレビューだけ返します）。削除・公開切替・発送・キャンセル・個人情報更新の危険操作12件は、さらにグループ別フラグ（`BASE_MCP_ENABLE_DELETE` / `BASE_MCP_ENABLE_PUBLISH` / `BASE_MCP_ENABLE_DISPATCH_CANCEL` / `BASE_MCP_ENABLE_ORDER_PERSONAL_UPDATE`）と対象IDの明示一致確認（`confirm_target_id`）が必須で、既定では全て無効です。実行は監査ログ（時刻・ツール・対象IDのみ、個人情報なし）に記録されます。全37エンドポイント中37件実装済みです。対応状況は [docs/api-coverage.md](docs/api-coverage.md)、危険操作の設計は [docs/design-dangerous-ops.md](docs/design-dangerous-ops.md)、改善候補の記録は [docs/limit-loop.md](docs/limit-loop.md) を参照してください。
 
 一覧系ツールには `compact: true` の軽量出力（トークン節約）があります。
 
@@ -121,7 +125,7 @@ AIに日本語で話しかけてください。
 ## 安全設計
 
 - **トークンは環境変数のみ**：`BASE_ACCESS_TOKEN` から読み、ログ・エラー・戻り値に含めません。
-- **読み取り専用デフォルト**：書き込みは非公開の下書き作成のみで、明示有効化が必要です。公開・削除・発送・キャンセルはできません。
+- **危険操作は既定無効**：削除・公開切替・発送・キャンセル・個人情報更新は、グループ別フラグ＋`confirm: true`＋対象ID一致確認の三段階がそろったときだけ実行できます。実行前に対象の現在状態と影響を表示し、監査ログ（対象IDのみ）に記録します。
 - **個人情報マスキング既定**：注文検索では氏名・住所・電話・メール・備考を伏せます。発送作業などで必要なときだけ `include_personal_info: true` を明示してください。
 - **レート制限対応**：2027年1月から導入予定の「ショップ単位60リクエスト/分」を見越し、クライアント側で間隔を空け、429 のときは `Retry-After` を尊重して再試行します。
 - **最小権限トークン推奨**：読み取りスコープだけのトークンを使えば、万一漏れても書き込みはできません。

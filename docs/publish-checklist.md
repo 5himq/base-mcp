@@ -7,7 +7,7 @@
 - GitHubリポジトリは `5himq/base-mcp-jp`、Pagesは https://5himq.github.io/base-mcp-jp/
 - 名前は全部 `base-mcp-jp` に統一する（GitHubリポジトリ・Pages・npmパッケージ・bin・レジストリ名 `io.github.5himq/base-mcp-jp`）。
 - 表記は「BASE」のみ。カタカナ表記は使わない。
-- バージョンは package.json / server.json / src/server.ts で一致させる（現在 0.5.0）。
+- バージョンは package.json / server.json / src/server.ts で一致させる（現在 0.6.0）。
 - 公開の順序は固定：名前統一 → npm公開 → 公式MCPレジストリ登録。レジストリ登録はnpm公開の後に行う。
 - GitHub Releaseは版ごとに毎回発行する。
 - 記事はHydrogen添削必須。添削を通していない記事は公開禁止。

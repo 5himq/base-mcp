@@ -22,7 +22,7 @@ export const mockItems = [
       { id: 1002, name: "B柄", stock: 3, identifier: null, barcode: null },
     ],
     categories: [{ id: 11, name: "グッズ", parent: null }],
-    images: [],
+    images: [{ id: 501, url: "https://example.invalid/a.png" }],
     options: [],
   },
   {
@@ -137,6 +137,7 @@ export const mockOrderDetails: Record<string, unknown> = {
   ORDER001: { ...mockOrders[0], lines: [{ id: 1, item_id: 101, title: "アクリルスタンド", price: 1500, amount: 2, total: 3000, status: "ordered" }] },
   ORDER002: { ...mockOrders[1], lines: [{ id: 2, item_id: 102, title: "同人誌 新刊", price: 800, amount: 1, total: 800, status: "dispatched" }] },
   ORDER003: { ...mockOrders[2], lines: [{ id: 3, item_id: 101, title: "アクリルスタンド", price: 1500, amount: 1, total: 1500, status: "cancelled" }] },
+  ORDER204: { ...mockOrders[0], unique_key: "ORDER204", lines: [{ id: 1, item_id: 101, title: "アクリルスタンド", price: 1500, amount: 2, total: 3000, status: "ordered" }] },
 };
 
 export interface MockCall {
@@ -181,6 +182,14 @@ export function createMockFetch(calls: MockCall[] = []): typeof fetch {
     }
     const varEdit = path.match(/^\/api\/items\/(\d+)\/variations\/(\d+)$/);
     if (varEdit && method === "POST") return json({ variation_id: Number(varEdit[2]) });
+    if (varEdit && method === "DELETE") return new Response(null, { status: 204 });
+    const imgEdit = path.match(/^\/api\/items\/(\d+)\/images\/(\d+)$/);
+    if (imgEdit && method === "DELETE") return new Response(null, { status: 204 });
+    const visMatch = path.match(/^\/api\/items\/(\d+)\/visibility$/);
+    if (visMatch && method === "PUT") {
+      const body = (init?.body ? JSON.parse(String(init.body)) : {}) as Record<string, unknown>;
+      return json({ visible: body.visible });
+    }
     const subMatch = path.match(/^\/api\/items\/(\d+)\/(images|variations)$/);
     if (subMatch && method === "POST" && subMatch[2] === "variations") return json({ variation_id: 1003 }, 201);
     if (subMatch && method === "POST" && subMatch[2] === "images") return json({ id: 501, url: "https://example.invalid/a.png", scaled_url: "https://example.invalid/a640.png", square_url: "https://example.invalid/a900.png" }, 201);
@@ -193,6 +202,7 @@ export function createMockFetch(calls: MockCall[] = []): typeof fetch {
     if (listOrder && method === "PUT") return new Response(null, { status: 204 });
     const catItem = path.match(/^\/api\/item_categories\/(\d+)\/items\/(\d+)$/);
     if (catItem && method === "PUT") return new Response(null, { status: 204 });
+    if (catItem && method === "DELETE") return new Response(null, { status: 204 });
     if (subMatch && method === "GET") {
       const item = mockItems.find((i) => i.id === Number(subMatch[1]));
       if (!item) return json({ type: "/errors/not-found", title: "Not Found" }, 404);
@@ -204,6 +214,7 @@ export function createMockFetch(calls: MockCall[] = []): typeof fetch {
       return json(body);
     }
     const itemMatch = path.match(/^\/api\/items\/(\d+)$/);
+    if (itemMatch && method === "DELETE") return new Response(null, { status: 204 });
     if (itemMatch && method === "POST") {
       const body = (init?.body ? JSON.parse(String(init.body)) : {}) as Record<string, unknown>;
       return json({ item_id: Number(itemMatch[1]), ...body });
@@ -218,6 +229,7 @@ export function createMockFetch(calls: MockCall[] = []): typeof fetch {
     }
     if (path === "/api/item_categories") return json(mockCategories);
     const catMatch = path.match(/^\/api\/item_categories\/(\d+)$/);
+    if (catMatch && method === "DELETE") return new Response(null, { status: 204 });
     if (catMatch && method === "POST") return new Response(null, { status: 204 });
     if (catMatch) {
       const cat = mockCategories.find((c) => c.id === Number(catMatch[1]));
@@ -229,7 +241,20 @@ export function createMockFetch(calls: MockCall[] = []): typeof fetch {
       const body = (init?.body ? JSON.parse(String(init.body)) : {}) as Record<string, unknown>;
       return json({ text: body.text ?? "" });
     }
+    const orderAction = path.match(/^\/api\/orders\/([^/]+)\/(dispatch|cancel|customer|shipping|delivery)$/);
+    if (orderAction && (method === "POST" || method === "PUT")) {
+      const key = decodeURIComponent(orderAction[1]);
+      if (key === "ORDER204") return new Response(null, { status: 204 });
+      const detail = mockOrderDetails[key] as Record<string, unknown> | undefined;
+      if (!detail) return json({ type: "/errors/not-found", title: "Not Found" }, 404);
+      const status = orderAction[2] === "dispatch" ? "dispatched" : orderAction[2] === "cancel" ? "cancelled" : detail.status;
+      return json({ ...detail, status });
+    }
     const orderMatch = path.match(/^\/api\/orders\/([^/]+)$/);
+    if (orderMatch && method === "PUT") {
+      const detail = mockOrderDetails[decodeURIComponent(orderMatch[1])];
+      return detail ? json(detail) : json({ type: "/errors/not-found", title: "Not Found" }, 404);
+    }
     if (orderMatch && method === "GET") {
       const detail = mockOrderDetails[decodeURIComponent(orderMatch[1])];
       return detail ? json(detail) : json({ type: "/errors/not-found", title: "Not Found" }, 404);

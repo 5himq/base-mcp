@@ -1,7 +1,7 @@
 # BASE API v2 全37エンドポイント対応表
 
 公式リファレンス（https://apiv2.thebase.com/docs/reference/）の全37件に対する本MCPの対応状況です。
-危険操作は意図的に未公開とし、明示有効化＋二段階確認の設計が固まるまで実装しません。
+v0.6.0で全37件を実装しました。危険操作12件は既定で全て無効で、グループ別フラグ＋confirm＋対象ID一致確認が必須です（設計: design-dangerous-ops.md）。
 
 ## 実装済み（読み取り）
 - `GET /api/user` → `get_shop`
@@ -34,12 +34,25 @@
 - `PUT /api/items/{id}/list_order` → `reorder_item`
 - `PUT /api/item_categories/{id}/list_order` → `reorder_category`
 
-実装済みは全37件中25件です。残り12件は下記の意図的未公開のみです。
+## 実装済み（危険操作・v0.6.0追加、既定は全て無効）
+実行には `BASE_MCP_ENABLE_WRITE=1` とグループ別フラグ、`confirm: true`、
+`confirm_target_id` への対象IDの正確な再入力が必要です。省略時は現在状態と
+影響のプレビューだけ返します。監査ログには時刻・ツール・対象IDのみ記録します。
 
-## 意図的に未公開（危険・不可逆・個人情報）
-- 商品削除、公開切替、カテゴリ削除、種類削除、画像削除
-- 注文キャンセル（返金・取消不可）、注文発送（購入者へメール送信）
-- 注文内容/メール/配送先/配送希望日時の更新（個人情報を扱う）
+- `DELETE /api/items/{id}` → `delete_item`（削除系、取り消し不可）
+- `DELETE /api/item_categories/{id}` → `delete_category`（削除系、取り消し不可）
+- `DELETE /api/items/{id}/variations/{variation_id}` → `delete_variation`（削除系、取り消し不可）
+- `DELETE /api/items/{id}/images/{image_id}` → `delete_item_image`（削除系、取り消し不可）
+- `DELETE /api/item_categories/{id}/items/{item_id}` → `remove_item_from_category`（削除系、再追加で復元可）
+- `PUT /api/items/{id}/visibility` → `set_item_visibility`（公開切替、再切替で復元可）
+- `POST /api/orders/{unique_key}/dispatch` → `dispatch_order`（発送、購入者へメール・決済確定、取り消し不可）
+- `POST /api/orders/{unique_key}/cancel` → `cancel_order`（キャンセル、決済キャンセル・通知メール、取り消し不可）
+- `PUT /api/orders/{unique_key}` → `update_order_amounts`（個人情報更新系、金額変更メール・決済金額変更）
+- `PUT /api/orders/{unique_key}/customer` → `update_order_customer_email`（個人情報更新系、マスキング維持）
+- `PUT /api/orders/{unique_key}/shipping` → `update_order_shipping_address`（個人情報更新系、マスキング維持）
+- `PUT /api/orders/{unique_key}/delivery` → `update_order_delivery_datetime`（個人情報更新系）
+
+実装済みは全37件中37件です。
 
 ## ローカル計算（APIにない空白）
 `sales_summary` / `shop_insights` / `best_sellers` / `category_insights` / `campaign_report` /

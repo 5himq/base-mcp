@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "description": "Japanese MCP server for BASE shops: items, variations, images, categories, stock, orders, sales, best sellers, campaigns, reports, notifications, multi-shop, bulk operations.",
+  "description": "Japanese MCP server for BASE shops: items, variations, images, categories, stock, orders, sales, reports, notifications, multi-shop, bulk operations, and opt-in dangerous operations (delete, publish, dispatch, cancel, personal-data updates) guarded by per-group flags, target-ID confirmation, and audit logging. All 37 official endpoints implemented; dangerous operations disabled by default.",
   "name": "io.github.5himq/base-mcp-jp",
   "packages": [
     {
@@ -26,6 +26,31 @@
           "description": "Comma-separated shop aliases for multi_shop_summary; tokens in BASE_MCP_TOKEN_<ALIAS>",
           "isRequired": false,
           "name": "BASE_MCP_SHOPS"
+        },
+        {
+          "description": "Set to 1 (with BASE_MCP_ENABLE_WRITE=1) to enable delete tools; each also needs confirm=true and confirm_target_id matching the target",
+          "isRequired": false,
+          "name": "BASE_MCP_ENABLE_DELETE"
+        },
+        {
+          "description": "Set to 1 (with BASE_MCP_ENABLE_WRITE=1) to enable item visibility toggling",
+          "isRequired": false,
+          "name": "BASE_MCP_ENABLE_PUBLISH"
+        },
+        {
+          "description": "Set to 1 (with BASE_MCP_ENABLE_WRITE=1) to enable order dispatch and cancellation",
+          "isRequired": false,
+          "name": "BASE_MCP_ENABLE_DISPATCH_CANCEL"
+        },
+        {
+          "description": "Set to 1 (with BASE_MCP_ENABLE_WRITE=1) to enable order amount/email/shipping-address/delivery-datetime updates",
+          "isRequired": false,
+          "name": "BASE_MCP_ENABLE_ORDER_PERSONAL_UPDATE"
+        },
+        {
+          "description": "Optional file path for dangerous-operation audit log (time, tool, group, target ID, result only; no personal data). Defaults to stderr",
+          "isRequired": false,
+          "name": "BASE_MCP_AUDIT_LOG"
         }
       ],
       "identifier": "base-mcp-jp",
@@ -33,7 +58,7 @@
       "transport": {
         "type": "stdio"
       },
-      "version": "0.5.0"
+      "version": "0.6.0"
     }
   ],
   "repository": {
@@ -41,5 +66,5 @@
     "url": "https://github.com/5himq/base-mcp-jp"
   },
   "title": "BASE MCP (Japanese)",
-  "version": "0.5.0"
+  "version": "0.6.0"
 }

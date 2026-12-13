@@ -40,11 +40,13 @@ describe("ツール一覧", () => {
         "set_shop_memo", "shop_insights", "suggest_item_copy", "suggest_price", "update_item", "update_stock",
         "add_item_image", "add_item_to_category", "add_variation", "bulk_create_item_drafts", "bulk_update_stock",
         "create_upload_url", "reorder_category", "reorder_item", "reorder_item_images", "reorder_variations",
-        "update_category", "update_variation"].sort(),
+        "update_category", "update_variation", "delete_item", "set_item_visibility", "delete_category", "delete_variation",
+        "delete_item_image", "remove_item_from_category", "dispatch_order", "cancel_order", "update_order_amounts",
+        "update_order_customer_email", "update_order_shipping_address", "update_order_delivery_datetime"].sort(),
     );
     for (const t of tools) {
       expect(t.description).toMatch(/[ぁ-んァ-ヶ一-龠]/);
-      if (!["notify_low_stock", "notify_undispatched", "notify_daily_sales", "create_item_draft", "update_stock", "update_item", "create_category", "set_shop_memo", "add_item_image", "add_item_to_category", "add_variation", "bulk_create_item_drafts", "bulk_update_stock", "create_upload_url", "reorder_category", "reorder_item", "reorder_item_images", "reorder_variations", "update_category", "update_variation"].includes(t.name)) expect(t.annotations?.readOnlyHint).toBe(true);
+      if (!["notify_low_stock", "notify_undispatched", "notify_daily_sales", "create_item_draft", "update_stock", "update_item", "create_category", "set_shop_memo", "add_item_image", "add_item_to_category", "add_variation", "bulk_create_item_drafts", "bulk_update_stock", "create_upload_url", "reorder_category", "reorder_item", "reorder_item_images", "reorder_variations", "update_category", "update_variation", "delete_item", "set_item_visibility", "delete_category", "delete_variation", "delete_item_image", "remove_item_from_category", "dispatch_order", "cancel_order", "update_order_amounts", "update_order_customer_email", "update_order_shipping_address", "update_order_delivery_datetime"].includes(t.name)) expect(t.annotations?.readOnlyHint).toBe(true);
     }
   });
 });
@@ -275,7 +277,7 @@ describe("v0.4.0 読み取り系API追加", () => {
     expect(text).not.toContain("taro@example.com");
   });
   it("画像・種類・カテゴリ・配送業者を取得できる", async () => {
-    expect((await callTool("list_item_images", { item_id: 101 })).data).toEqual([]);
+    expect((await callTool("list_item_images", { item_id: 101 })).data).toHaveLength(1);
     expect((await callTool("list_item_variations", { item_id: 101 })).data).toHaveLength(2);
     expect((await callTool("get_category", { category_id: 11 })).data.name).toBe("グッズ");
     expect((await callTool("list_delivery_companies")).data[0].name).toBe("テスト配送");
@@ -374,5 +376,191 @@ describe("v0.5.0 種類・画像・カテゴリ・一括", () => {
     expect((await callTool("reorder_item", { item_id: 102, move_to: "after", neighbor_item_id: 102 })).isError).toBe(true);
     expect((await callTool("reorder_category", { category_id: 11, move_to: "before", neighbor_category_id: 11 })).isError).toBe(true);
     expect((await callTool("update_variation", { item_id: 101, variation_id: 1001 })).isError).toBe(true);
+  });
+});
+
+describe("危険操作12件（v0.6.0）", () => {
+  const dangerCalls: MockCall[] = [];
+  const audit: Array<Record<string, unknown>> = [];
+  let dmcp: Client;
+  const ENV_KEYS = ["BASE_MCP_ENABLE_WRITE", "BASE_MCP_ENABLE_DELETE", "BASE_MCP_ENABLE_PUBLISH",
+    "BASE_MCP_ENABLE_DISPATCH_CANCEL", "BASE_MCP_ENABLE_ORDER_PERSONAL_UPDATE"];
+  const setEnv = (on: string[]) => {
+    for (const k of ENV_KEYS) {
+      if (on.includes(k)) process.env[k] = "1";
+      else delete process.env[k];
+    }
+  };
+  const dcall = async (name: string, args: Record<string, unknown> = {}) => {
+    const res = await dmcp.callTool({ name, arguments: args });
+    const text = (res.content as Array<{ type: string; text: string }>)[0].text;
+    return { isError: res.isError ?? false, text, data: res.isError ? null : JSON.parse(text) };
+  };
+  const dangerApiCalls = () => dangerCalls.filter((c) =>
+    c.method === "DELETE" || /visibility|dispatch|cancel|customer|shipping|delivery/.test(c.url) ||
+    (c.method === "PUT" && /\/api\/orders\/[^/]+$/.test(new URL(c.url).pathname)));
+
+  beforeAll(async () => {
+    const baseClient = new BaseClient({
+      token: "test-token", baseUrl: "https://mock.invalid",
+      fetchFn: createMockFetch(dangerCalls), minIntervalMs: 0, sleepFn: async () => {},
+    });
+    const server = createServer(baseClient, { auditLog: (e) => audit.push({ ...e }) });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    dmcp = new Client({ name: "danger-test", version: "0.0.0" });
+    await dmcp.connect(ct);
+  });
+
+  it("dry-runでは現在状態と影響を返し、危険APIを呼ばない", async () => {
+    setEnv([]);
+    const before = dangerApiCalls().length;
+    const { data } = await dcall("delete_item", { item_id: 101 });
+    expect(data.dry_run).toBe(true);
+    expect(data.executed).toBe(false);
+    expect(data.current.title).toBe("アクリルスタンド");
+    expect(data.required_confirm_target_id).toBe("101");
+    expect(data.reversibility).toBe("不可");
+    expect(dangerApiCalls().length).toBe(before);
+  });
+
+  it("フラグ無効時はconfirm:trueと対象一致でも実行しない", async () => {
+    setEnv(["BASE_MCP_ENABLE_WRITE"]); // 削除フラグなし
+    const before = dangerApiCalls().length;
+    const { data } = await dcall("delete_item", { item_id: 101, confirm: true, confirm_target_id: "101" });
+    expect(data.executed).toBe(false);
+    expect(data.blocked_reason).toContain("BASE_MCP_ENABLE_DELETE");
+    expect(dangerApiCalls().length).toBe(before);
+  });
+
+  it("confirm_target_id不一致では実行しない", async () => {
+    setEnv(["BASE_MCP_ENABLE_WRITE", "BASE_MCP_ENABLE_DELETE"]);
+    const before = dangerApiCalls().length;
+    const { data } = await dcall("delete_item", { item_id: 101, confirm: true, confirm_target_id: "102" });
+    expect(data.executed).toBe(false);
+    expect(data.blocked_reason).toContain("対象IDの明示一致確認");
+    expect(dangerApiCalls().length).toBe(before);
+  });
+
+  it("フラグ有効＋confirm＋対象一致で削除を実行し、監査ログに対象IDのみ残る", async () => {
+    setEnv(["BASE_MCP_ENABLE_WRITE", "BASE_MCP_ENABLE_DELETE"]);
+    const { data } = await dcall("delete_item", { item_id: 101, confirm: true, confirm_target_id: "101" });
+    expect(data.executed).toBe(true);
+    expect(dangerCalls.some((c) => c.method === "DELETE" && c.url.endsWith("/api/items/101"))).toBe(true);
+    const entry = audit.at(-1)!;
+    expect(entry.tool).toBe("delete_item");
+    expect(entry.target_id).toBe("101");
+    expect(Object.keys(entry).sort()).toEqual(["group", "result", "target_id", "tool", "ts"]);
+  });
+
+  it("公開切替は現在状態との差分を表示して実行できる", async () => {
+    setEnv(["BASE_MCP_ENABLE_WRITE", "BASE_MCP_ENABLE_PUBLISH"]);
+    const preview = await dcall("set_item_visibility", { item_id: 103, visible: true });
+    expect(preview.data.current.visible).toBe(false);
+    expect(preview.data.proposed.visible).toBe(true);
+    const { data } = await dcall("set_item_visibility", { item_id: 103, visible: true, confirm: true, confirm_target_id: "103" });
+    expect(data.executed).toBe(true);
+    expect(data.result.visible).toBe(true);
+  });
+
+  it("種類・画像・カテゴリ削除とカテゴリ外しは複合IDで確認する", async () => {
+    setEnv(["BASE_MCP_ENABLE_WRITE", "BASE_MCP_ENABLE_DELETE"]);
+    const v = await dcall("delete_variation", { item_id: 101, variation_id: 1001, confirm: true, confirm_target_id: "101:1001" });
+    expect(v.data.executed).toBe(true);
+    const i = await dcall("delete_item_image", { item_id: 101, image_id: 501, confirm: true, confirm_target_id: "101:501" });
+    expect(i.data.executed).toBe(true);
+    const c = await dcall("delete_category", { category_id: 12, confirm: true, confirm_target_id: "12" });
+    expect(c.data.executed).toBe(true);
+    const r = await dcall("remove_item_from_category", { category_id: 11, item_id: 101, confirm: true, confirm_target_id: "11:101" });
+    expect(r.data.executed).toBe(true);
+    expect(r.data.current ?? r.data.target_id).toBeTruthy();
+  });
+
+  it("発送は個人情報をマスキングし、伝票番号を出力・監査ログに残さない", async () => {
+    setEnv(["BASE_MCP_ENABLE_WRITE", "BASE_MCP_ENABLE_DISPATCH_CANCEL"]);
+    const preview = await dcall("dispatch_order", {
+      unique_key: "ORDER001", order_line_ids: [1], tracking_number: "TRACK-SECRET-123", comment: "秘密コメント",
+    });
+    expect(preview.text).not.toContain("taro@example.com");
+    expect(preview.text).not.toContain("TRACK-SECRET-123");
+    expect(preview.text).not.toContain("秘密コメント");
+    const { data, text } = await dcall("dispatch_order", {
+      unique_key: "ORDER001", order_line_ids: [1], tracking_number: "TRACK-SECRET-123",
+      confirm: true, confirm_target_id: "ORDER001",
+    });
+    expect(data.executed).toBe(true);
+    expect(text).not.toContain("taro@example.com");
+    expect(text).not.toContain("TRACK-SECRET-123");
+    expect(JSON.stringify(audit)).not.toContain("TRACK-SECRET-123");
+  });
+
+  it("存在しない明細IDでは発送・キャンセルを実行しない", async () => {
+    setEnv(["BASE_MCP_ENABLE_WRITE", "BASE_MCP_ENABLE_DISPATCH_CANCEL"]);
+    const before = dangerApiCalls().length;
+    const res = await dcall("cancel_order", { unique_key: "ORDER001", order_line_ids: [999], confirm: true, confirm_target_id: "ORDER001" });
+    expect(res.isError).toBe(true);
+    expect(dangerApiCalls().length).toBe(before);
+  });
+
+  it("キャンセルを実行できる", async () => {
+    setEnv(["BASE_MCP_ENABLE_WRITE", "BASE_MCP_ENABLE_DISPATCH_CANCEL"]);
+    const { data } = await dcall("cancel_order", { unique_key: "ORDER001", order_line_ids: [1], confirm: true, confirm_target_id: "ORDER001" });
+    expect(data.executed).toBe(true);
+    expect(data.result.status).toBe("cancelled");
+  });
+
+  it("204応答では再送せず、状態確認を案内する", async () => {
+    setEnv(["BASE_MCP_ENABLE_WRITE", "BASE_MCP_ENABLE_DISPATCH_CANCEL"]);
+    const before = dangerCalls.filter((c) => c.url.includes("ORDER204") && c.method === "POST").length;
+    const { data } = await dcall("dispatch_order", { unique_key: "ORDER204", order_line_ids: [1], confirm: true, confirm_target_id: "ORDER204" });
+    expect(data.executed).toBe(true);
+    expect(data.note).toContain("再送せず");
+    expect(dangerCalls.filter((c) => c.url.includes("ORDER204") && c.method === "POST").length).toBe(before + 1);
+    expect(audit.at(-1)!.result).toBe("executed_no_body");
+  });
+
+  it("注文内容更新は全明細必須で、差分を表示して実行できる", async () => {
+    setEnv(["BASE_MCP_ENABLE_WRITE", "BASE_MCP_ENABLE_ORDER_PERSONAL_UPDATE"]);
+    const bad = await dcall("update_order_amounts", {
+      unique_key: "ORDER001",
+      lines: [{ id: 999, price: 100, amount: 1, shipping_fee: 0, options: [] }],
+      shipping_lines: [], amounts: { shipping_fee: 500, coupon_discount: { amount: 0 }, adjustment: { amount: 0 } },
+      confirm: true, confirm_target_id: "ORDER001",
+    });
+    expect(bad.isError).toBe(true);
+    const { data, text } = await dcall("update_order_amounts", {
+      unique_key: "ORDER001",
+      lines: [{ id: 1, price: 1400, amount: 2, shipping_fee: 0, options: [] }],
+      shipping_lines: [], amounts: { shipping_fee: 500, coupon_discount: { amount: 500 }, adjustment: { amount: 0 } },
+      confirm: true, confirm_target_id: "ORDER001",
+    });
+    expect(data.executed).toBe(true);
+    expect(text).not.toContain("taro@example.com");
+  });
+
+  it("メール・配送先・配送希望日時の更新は個人情報を残さない", async () => {
+    setEnv(["BASE_MCP_ENABLE_WRITE", "BASE_MCP_ENABLE_ORDER_PERSONAL_UPDATE"]);
+    const mail = await dcall("update_order_customer_email", {
+      unique_key: "ORDER001", mail_address: "new-secret@example.com", confirm: true, confirm_target_id: "ORDER001",
+    });
+    expect(mail.data.executed).toBe(true);
+    expect(mail.text).not.toContain("new-secret@example.com");
+    const ship = await dcall("update_order_shipping_address", {
+      unique_key: "ORDER001", name_first: "秘密名", name_last: "秘密姓", zip_code: "999-9999",
+      prefecture: "東京都", address: "秘密住所1-2-3", address2: "", tel: "090-9999-9999",
+      confirm: true, confirm_target_id: "ORDER001",
+    });
+    expect(ship.data.executed).toBe(true);
+    expect(ship.text).not.toContain("秘密住所");
+    expect(ship.text).not.toContain("090-9999-9999");
+    const dt = await dcall("update_order_delivery_datetime", {
+      unique_key: "ORDER001", delivery_date: null, delivery_time_zone: null, confirm: true, confirm_target_id: "ORDER001",
+    });
+    expect(dt.data.executed).toBe(true);
+    const auditText = JSON.stringify(audit);
+    for (const secret of ["new-secret@example.com", "秘密住所", "090-9999-9999", "taro@example.com"]) {
+      expect(auditText).not.toContain(secret);
+    }
+    setEnv([]);
   });
 });

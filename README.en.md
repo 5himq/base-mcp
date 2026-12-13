@@ -8,17 +8,19 @@ An MCP (Model Context Protocol) server that lets AI assistants such as Claude De
 
 - **Local execution, token stays on your PC**: runs over stdio; your Personal Access Token is never sent to a third-party cloud.
 - **Read-only by default, personal data masked**: customer names, addresses, phone numbers and emails are masked unless explicitly allowed by environment variable.
-- **Write tools are opt-in and two-step**: every write requires `BASE_MCP_ENABLE_WRITE=1` plus `confirm: true`; otherwise it returns a dry-run preview only. Item creation is fixed to non-public drafts — publishing, deletion, dispatch and cancellation are intentionally not exposed.
+- **Write tools are opt-in and two-step**: every write requires `BASE_MCP_ENABLE_WRITE=1` plus `confirm: true`; otherwise it returns a dry-run preview only. Item creation is fixed to non-public drafts. Dangerous operations (deletion, visibility toggle, dispatch, cancellation, personal-data updates) are disabled by default and require a per-group flag plus `confirm: true` plus exact target-ID re-entry (`confirm_target_id`), with an audit log containing target IDs only.
 - **Local analytics the API does not provide**: sales summaries, best sellers / dead stock, category and campaign reports, seasonality, repeat-customer insights (hashed IDs only), and Slack/Discord notifications.
 
-## Tools (v0.5.0, 42 tools + 8 prompts)
+## Tools (v0.6.0, 54 tools + 8 prompts)
 
 - Read: `get_shop`, `list_items`, `get_item`, `list_categories`, `search_orders`, `get_order`, `list_item_images`, `list_item_variations`, `get_category`, `list_delivery_companies`
 - Analytics: `sales_summary`, `low_stock_items`, `shop_insights`, `best_sellers`, `category_insights`, `campaign_report`, `seasonal_forecast`, `sales_report`, `customer_insights`, `multi_shop_summary`, `suggest_item_copy`, `suggest_price`, `competitor_price_check`
 - Notifications: `notify_low_stock`, `notify_undispatched`, `notify_daily_sales`
 - Write (opt-in): `create_item_draft`, `update_item`, `update_stock`, `create_category`, `set_shop_memo`, `add_variation`, `update_variation`, `reorder_variations`, `create_upload_url`, `add_item_image`, `reorder_item_images`, `update_category`, `add_item_to_category`, `reorder_item`, `reorder_category`, `bulk_update_stock`, `bulk_create_item_drafts`
 
-25 of the 37 official endpoints are implemented; the remaining 12 (deletion, visibility toggle, dispatch, cancellation, personal-data updates, etc.) are intentionally not exposed. See [docs/api-coverage.md](docs/api-coverage.md).
+- Dangerous (disabled by default, per-group flag + target-ID confirmation): `delete_item`, `delete_category`, `delete_variation`, `delete_item_image`, `remove_item_from_category`, `set_item_visibility`, `dispatch_order`, `cancel_order`, `update_order_amounts`, `update_order_customer_email`, `update_order_shipping_address`, `update_order_delivery_datetime`
+
+All 37 of the 37 official endpoints are implemented; the 12 dangerous ones are disabled by default. See [docs/api-coverage.md](docs/api-coverage.md) and [docs/design-dangerous-ops.md](docs/design-dangerous-ops.md).
 
 ## Setup
 
