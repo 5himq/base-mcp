@@ -59,7 +59,7 @@ import {
 } from "./snapshot.js";
 
 export const SERVER_NAME = "base-mcp-jp";
-export const SERVER_VERSION = "0.0.30";
+export const SERVER_VERSION = "0.0.31";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -2292,14 +2292,21 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
 
 
   // ---- v0.0.19 候補165〜170 実用・安全・導入 ----
+  const orderDetailsEarly=async(orders:any[],max=50)=>{const details:Record<string,any>={};let failed=0; // #298 明細が要る集計は明細取得してから集計
+    for(const o of orders.slice(0,max)){try{const d:any=await pinnedClient().get(`/api/orders/${encodeURIComponent(o.unique_key)}`);details[o.unique_key]=normalizeOrder(d.order??d);}catch{failed++;}}
+    return {details,details_stats:{eligible:orders.length,attempted:Math.min(orders.length,max),fetched:Object.keys(details).length,failed,details_truncated:orders.length>max}};};
   const periodOrders=async(days:number)=>{const to=jstToday();const from=addDaysToDateString(to,-(days-1));return {...await fetchOrders(pinnedClient(),from,to),period:{from,to}};};
   server.registerTool("reorder_suggestions",{title:"発注候補（販売速度から推定）",description:"直近の販売速度と現在庫から、欠品が近い商品と発注候補数を推定します。発注はしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(180).optional(),lead_days:z.number().int().min(1).max(60).optional()},annotations:readOnly},async(args)=>{try{
     const days=args.days??30;const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(days)]);
-    return ok(envelope({...reorderSuggestions(items as any[],r.orders as any[],days,args.lead_days??7),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+    const {details,details_stats}=await orderDetailsEarly(r.orders as any[],50);
+    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
+    return ok(envelope({...reorderSuggestions(items as any[],orders,days,args.lead_days??7),period:r.period,truncated:r.truncated,details_stats},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("slow_moving_items",{title:"滞留在庫（期間内販売なし）",description:"指定期間に販売が確認できなかった在庫商品を在庫評価額順に返します。値下げ・削除はしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional(),min_stock:z.number().int().min(1).optional()},annotations:readOnly},async(args)=>{try{
     const days=args.days??90;const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(days)]);
-    return ok(envelope({...slowMovingItems(items as any[],r.orders as any[],args.min_stock??1),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+    const {details,details_stats}=await orderDetailsEarly(r.orders as any[],50);
+    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
+    return ok(envelope({...slowMovingItems(items as any[],orders,args.min_stock??1),period:r.period,truncated:r.truncated,details_stats},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("export_orders_masked",{title:"注文書き出し（個人情報なし）",description:"注文を個人情報なし（注文キー・日時・状態・金額・点数のみ）でJSON/CSV書き出しします。会計・集計用。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(1).max(365).optional(),format:z.enum(["json","csv"]).optional()},annotations:readOnly},async(args)=>{try{
     const r=await periodOrders(args.days??30);
@@ -2362,11 +2369,12 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   }catch(e){return err(e);}});
 
   // ---- v0.0.22 候補195〜200 成果物・計画・シミュレーション ----
-  const orderDetails=async(orders:any[],max=20)=>{const details:Record<string,any>={};let failed=0;
-    for(const o of orders.slice(0,max)){try{const d:any=await pinnedClient().get(`/api/orders/${encodeURIComponent(o.unique_key)}`);details[o.unique_key]=normalizeOrder(d.order??d);}catch{failed++;}}
-    return {details,details_stats:{eligible:orders.length,attempted:Math.min(orders.length,max),fetched:Object.keys(details).length,failed,details_truncated:orders.length>max}};};
+  const orderDetails=async(orders:any[],max=20,undispatchedOldest=false)=>{const details:Record<string,any>={};let failed=0;
+    const targets=undispatchedOldest?orders.filter((o:any)=>!o.dispatched&&!o.delivery?.dispatched_at&&o.status!=="cancelled").sort((a:any,b:any)=>String(a.ordered_at).localeCompare(String(b.ordered_at))):orders; // #298 未発送は古い順に明細取得
+    for(const o of targets.slice(0,max)){try{const d:any=await pinnedClient().get(`/api/orders/${encodeURIComponent(o.unique_key)}`);details[o.unique_key]=normalizeOrder(d.order??d);}catch{failed++;}}
+    return {details,details_stats:{eligible:targets.length,attempted:Math.min(targets.length,max),fetched:Object.keys(details).length,failed,details_truncated:targets.length>max}};};
   server.registerTool("packing_slips_masked",{title:"梱包明細（個人情報なし）",description:"未発送注文の梱包明細を印刷用テキストで生成します。氏名・住所・メールは含みません。発送処理は行いません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(1).max(365).optional()},annotations:readOnly},async(args)=>{try{
-    const r=await periodOrders(args.days??30);const {details,details_stats}=await orderDetails(r.orders as any[]);
+    const r=await periodOrders(args.days??30);const {details,details_stats}=await orderDetails(r.orders as any[],50,true);
     return ok(envelope({...packingSlipsMasked(r.orders as any[],details),period:r.period,truncated:r.truncated,details_stats},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("sales_goal_gap",{title:"売上目標との差・必要ペース",description:"売上目標と期間内実績の差から、残り日数で必要な1日売上と注文件数を逆算します。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{target_yen:z.number().int().min(1),remaining_days:z.number().int().min(1).max(365),days:z.number().int().min(1).max(365).optional()},annotations:readOnly},async(args)=>{try{
@@ -2381,7 +2389,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   }catch(e){return err(e);}});
   server.registerTool("stock_allocation_plan",{title:"在庫割当計画",description:"未発送注文へ現在庫を古い注文順に割り当てる計画と不足を返します。在庫は変更しません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(1).max(365).optional()},annotations:readOnly},async(args)=>{try{
     const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??30)]);
-    const {details,details_stats}=await orderDetails(r.orders as any[],50);
+    const {details,details_stats}=await orderDetails(r.orders as any[],50,true);
     return ok(envelope({...stockAllocationPlan(items as any[],r.orders as any[],details),period:r.period,truncated:r.truncated,details_stats},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   practicalItemTool("catalog_backup_manifest","カタログ完全性目録","商品ごとのSHA-256と全体ハッシュを生成し、書き出しの改変・欠落確認に使えます。復元はしません。読み取りのみ。必要なスコープ: items.read。",(i)=>catalogBackupManifest(i));

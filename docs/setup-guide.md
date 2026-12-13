@@ -74,7 +74,7 @@ Personal Access Token のスコープは**発行後に変更できません**。
 }
 ```
 
-> npm公開準備中の間は、リポジトリをcloneして `npm install && npm run build` し、`command` に `node`、`args` に `dist/index.js` のパスを指定してください。
+> npm公開済みです。通常は `npx -y base-mcp-jp` で導入できます。リポジトリから使う場合はcloneして `npm install && npm run build` し、`command` に `node`、`args` に `dist/index.js` のパスを指定してください。
 
 設定したら**クライアントを再起動**してください。設定ファイルの変更は、再起動しないと反映されないことがあります。
 

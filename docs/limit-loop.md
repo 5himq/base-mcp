@@ -507,3 +507,19 @@
 |287|shop_insights/notify_low_stock/low_stock_items打ち切り開示|実装済み|fetchOrders/fetchItems共通化、orders_truncated・items_truncated_possible・通知文明示、max_items追加|
 |288|接続失敗のエラー率反映|実装済み|接続・本文・非JSON失敗も試行単位でerrorsに数える|
 判定33: 新規候補275〜288が出たため限界ではない。次巡は288まで実装済み前提。
+
+## v0.0.31改善（2026-12-13、候補289〜298）
+候補288まで実装済み前提で新規探索。新規ツールの水増しは候補にせず、実欠陥・品質に限定した。3方向監査（集計／安全／配布・文書）で実欠陥を洗い出した。版数は連番方式（N番目=0.0.N）。
+| # | 候補 | 状態 | 内容 |
+|---|---|---|---|
+|289|--mask-pii弱経路解消|実装済み|通常マスキングと合成、delivery文脈・memo系・address_line、+81連続・〒郵便番号|
+|290|Webhook /events無認証是正|実装済み|secret設定時はBearer必須、Host許可リスト、空secret起動拒否、総バイト上限、type/id制限|
+|291|boolean env fail-closed+doctor拡充|実装済み|yes/on等を起動エラー、doctorはfinding化、トークンファイル・base URL・上限・保護ID・CLI反映|
+|292|実形状フィールド是正|実装済み|categories配列、送料無料ラインはsubtotal、item_count統一、キャンセル・数量0明細除外|
+|293|CSV数式対策共通化|実装済み|全CSVで先頭空白越し数式を無害化、負数・数値文字列は数値のまま|
+|294|CSV物理行番号・引用符検証|実装済み|空行・引用符内改行でも物理行でエラー、閉じ引用符後のゴミはエラー|
+|295|統計定義統一|実装済み|中央値は中央2値平均、コホートは翌月以降、曜日は出現回数で割る、liftは真のリフト値|
+|296|check-docs強化+文書矛盾是正|実装済み|全src環境変数走査、package-lock/JSON-LD/Prompts・Resources件数/旧情報/相対リンク検査、README・SECURITY・setup-guide是正|
+|297|npm同梱物自己完結化|実装済み|filesはdaily-reportのみ、READMEリンク絶対URL化、sourcemap/declaration無効、main撤去|
+|298|明細取得対象是正|実装済み|reorder/slowは明細取得して集計、梱包・在庫割当は未発送古い順に明細取得、details_stats開示|
+判定34: 新規候補289〜298が出たため限界ではない。次巡は298まで実装済み前提。

@@ -10,13 +10,15 @@ export function operationsCalendarPlan(orders:any[],startDate:string,periodDays=
   const valid=validOrders(orders); const byDow=new Array(7).fill(0); const cnt=new Array(7).fill(0);
   for(const o of valid){const d=new Date(String(o.ordered_at??o.created_at??""));if(isNaN(d.getTime()))continue;
     const dow=(new Date(d.getTime()+9*3600000).getUTCDay()+6)%7; byDow[dow]+=num(o.total??o.total_price); cnt[dow]++;}
-  const weeks=Math.max(1,periodDays/7); // #266: 恒等式だった週数を実期間から
+  const weeks=Math.max(1,periodDays/7);
+  const dowOccurrences=new Array(7).fill(0); // #295 曜日ごとの出現回数で割る
+  { const end=new Date(startDate+"T00:00:00Z"); for(let k=1;k<=periodDays;k++){const d=new Date(end.getTime()-k*86400000); dowOccurrences[(d.getUTCDay()+6)%7]++;} }
   const dowNames=["月","火","水","木","金","土","日"];
   const days:any[]=[]; const base=new Date(startDate+"T00:00:00Z");
   for(let k=0;k<7;k++){const d=new Date(base.getTime()+k*86400000);const dow=(d.getUTCDay()+6)%7;
     days.push({date:d.toISOString().slice(0,10),weekday:dowNames[dow],
-      expected_orders:round2(cnt[dow]/weeks),expected_sales_yen:Math.round(byDow[dow]/weeks),
-      focus:cnt[dow]/weeks>=3?"発送・在庫確認を厚めに":cnt[dow]/weeks>=1?"通常運営":"商品整備・記事作成に充てる候補"});}
+      expected_orders:round2(cnt[dow]/Math.max(1,dowOccurrences[dow])),expected_sales_yen:Math.round(byDow[dow]/Math.max(1,dowOccurrences[dow])),
+      focus:cnt[dow]/Math.max(1,dowOccurrences[dow])>=3?"発送・在庫確認を厚めに":cnt[dow]/Math.max(1,dowOccurrences[dow])>=1?"通常運営":"商品整備・記事作成に充てる候補"});}
   return {days,note:"過去注文の曜日平均からの目安です。祝日・キャンペーンは考慮しません。予定の自動登録は行いません。"};
 }
 
@@ -29,8 +31,10 @@ export function bundleCandidatePlan(orders:any[],minCount=2){
     for(let a=0;a<ids.length;a++)for(let b=a+1;b<ids.length;b++){
       const k=ids[a]+"|"+ids[b]; const cur=pair.get(k)??{item_ids:[ids[a],ids[b]],co_orders:0};
       cur.co_orders++; pair.set(k,cur);}}
+  const totalOrders=Math.max(1,validOrders(orders).length);
   const rows=[...pair.values()].filter(r=>r.co_orders>=minCount).map(r=>({...r,
-    lift:round2(r.co_orders/Math.max(1,Math.min(single.get(r.item_ids[0])??1,single.get(r.item_ids[1])??1)))}))
+    lift:round2(r.co_orders*totalOrders/Math.max(1,(single.get(r.item_ids[0])??1)*(single.get(r.item_ids[1])??1))), // #295 真のリフト値
+    co_rate:round2(r.co_orders/Math.max(1,Math.min(single.get(r.item_ids[0])??1,single.get(r.item_ids[1])??1)))}))
     .sort((a,b)=>b.co_orders-a.co_orders).slice(0,30);
   return {count:rows.length,pairs:rows,note:"明細が取得できた注文の共起です。セット商品の自動作成・価格設定は行いません。"};
 }
@@ -46,7 +50,7 @@ export function repeatIntervalPlan(orders:any[]){
   for(const arr of byCustomer.values()){if(arr.length<2)continue;repeaters++;
     arr.sort((a,b)=>a-b); for(let k=1;k<arr.length;k++)intervals.push((arr[k]-arr[k-1])/86400000);}
   intervals.sort((a,b)=>a-b);
-  const med=intervals.length?intervals[Math.floor(intervals.length/2)]:null;
+  const med=intervals.length?(intervals.length%2?intervals[Math.floor(intervals.length/2)]:(intervals[intervals.length/2-1]+intervals[intervals.length/2])/2):null; // #295 中央値統一
   return {customers_with_hash:byCustomer.size,repeat_customers:repeaters,
     median_interval_days:med===null?null:round2(med),
     suggested_contact_after_days:med===null?null:Math.max(1,Math.round(med*0.8)),

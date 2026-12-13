@@ -10,6 +10,7 @@
  */
 import { createHmac, randomBytes } from "node:crypto";
 import { envFlag } from "./env.js";
+import { maskPersonalInfo } from "./masking.js";
 
 const PII_KEYS = new Set([
   "mail_address", "tel", "zip_code", "address", "address2",
@@ -21,15 +22,15 @@ const PII_KEYS = new Set([
   "name_first", "name_last", "first_name", "last_name", "email_address",
 ]);
 
-const CONTEXT_KEYS = new Set(["name", "country", "building", "room", "floor", "company", "kana"]);
+const CONTEXT_KEYS = new Set(["name", "country", "building", "room", "floor", "company", "kana", "address1", "address2", "prefecture", "city", "town", "street", "recipient"]);
 const CONTEXT_ROOTS = new Set([
   "customer", "recipient", "buyer", "purchaser", "orderer",
-  "shipping", "billing", "delivery_address", "customer_address",
+  "shipping", "billing", "delivery_address", "customer_address", "delivery", "ship_to", "consignee",
 ]);
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-const PHONE_RE = /(?<!\d)(?:\+81[-\s]?[1-9]\d{0,3}|0\d{1,4})[-\s]\d{1,4}[-\s]\d{3,4}(?!\d)|(?<!\d)0[789]0\d{8}(?!\d)|(?<!\d)0\d{9}(?!\d)/g; // #270 +81/空白/固定電話ハイフンなし
-const POSTAL_RE = /(?<!\d)\d{3}-\d{4}(?!\d)/g;
+const PHONE_RE = /(?<!\d)(?:\+81[-\s]?[1-9]\d{0,3}|0\d{1,4})[-\s]\d{1,4}[-\s]\d{3,4}(?!\d)|(?<!\d)\+81[1-9]\d{8,9}(?!\d)|(?<!\d)0[789]0\d{8}(?!\d)|(?<!\d)0\d{9}(?!\d)/g; // #270 +81/空白/固定電話ハイフンなし
+const POSTAL_RE = /〒\s?\d{3}-?\d{4}(?!\d)|(?<!\d)\d{3}-\d{4}(?!\d)/g;
 
 /** 自由文中のPIIらしい文字列を伏せる。 */
 export function scrubPiiText(text: string): string {
@@ -58,7 +59,7 @@ function maskPiiInner(value: unknown, inPersonalContext: boolean): unknown {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       const nk = normalizeKey(k);
-      if (PII_KEYS.has(nk) || (inPersonalContext && CONTEXT_KEYS.has(nk))) {
+      if (PII_KEYS.has(nk) || /(^|_)(mail_address|email|phone|tel|mobile)(_|$)/.test(nk) || nk.endsWith("_address") || nk.startsWith("address_line") || ["shop_memo","memo","note","message","comment"].includes(nk) || (inPersonalContext && CONTEXT_KEYS.has(nk))) {
         out[k] = maskPiiValue(v);
       } else {
         out[k] = maskPiiInner(v, inPersonalContext || CONTEXT_ROOTS.has(nk));
@@ -71,7 +72,7 @@ function maskPiiInner(value: unknown, inPersonalContext: boolean): unknown {
 
 /** 全出力向けの深いマスキング。元のオブジェクトは変更しない。 */
 export function maskPiiDeep<T>(value: T): T {
-  return maskPiiInner(value, false) as T;
+  return maskPiiInner(maskPersonalInfo(value), false) as T; // #289 通常マスキングより弱くならないよう合成
 }
 
 /** --mask-pii / BASE_MCP_MASK_PII=1|true の判定。 */

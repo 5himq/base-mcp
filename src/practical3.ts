@@ -1,7 +1,7 @@
+import { csvCell } from "./practical.js";
 /** v0.0.20 候補175〜180: 実用性・安全性・導入容易性（全て読み取り/計画のみ）。 */
 const num=(v:any)=>Number(v??0)||0;
 const name=(i:any)=>String(i?.name??i?.title??"");
-const csvCell=(v:unknown)=>{let s=v==null?"":String(v);if(/^[=+\-@\t\r]/.test(s))s=`'${s}`;return `"${s.replace(/"/g,'""')}"`;};
 
 export function stocktakeSheet(items:any[],format="csv",onlyVisible=false){
   const src=onlyVisible?items.filter(i=>i.visible):items;

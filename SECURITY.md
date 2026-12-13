@@ -14,7 +14,7 @@ Personal Access Token を扱うため、脆弱性の報告は公開Issueでは�
 ## 安全設計の要点
 
 - **ローカル実行（stdio）**：トークンは利用者のPC内だけに置き、環境変数
-  `BASE_ACCESS_TOKEN` からのみ読みます。ログ・エラー・戻り値に含めません。
+  `BASE_ACCESS_TOKEN`、`BASE_ACCESS_TOKEN_FILE` のファイル、または多店舗用トークン環境変数から読みます。ログ・エラー・戻り値に含めません。
 - **読み取り既定**：書き込みは `BASE_MCP_ENABLE_WRITE=1|true` と
   `confirm: true` の両方が必要で、省略時はプレビューだけ返します。
   削除・公開切替・発送・キャンセル・個人情報更新は、さらにグループ別

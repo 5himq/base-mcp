@@ -53,7 +53,7 @@ export function customerLtvPlan(orders:any[]){
   const topN=(n:number)=>vals.slice(0,n).reduce((s,c)=>s+c.sales,0);
   return {customers:vals.length,total_sales_yen:total,
     average_ltv_yen:vals.length?Math.round(total/vals.length):0,
-    median_ltv_yen:vals.length?vals[Math.floor(vals.length/2)].sales:0,
+    median_ltv_yen:vals.length?Math.round(vals.length%2?vals[Math.floor(vals.length/2)].sales:(vals[vals.length/2-1].sales+vals[vals.length/2].sales)/2):0, // #295
     repeat_customers:vals.filter(c=>c.orders>=2).length,
     top10_share_percent:total?round2(topN(10)/total*100):0,
     note:"ハッシュ化IDのみの集計で個人は特定しません。観測期間外の購入は含みません。自動送信・優遇付与は行いません。"};

@@ -1,37 +1,35 @@
-# base-mcp-jp — Japanese MCP server for BASE shops
+# base-mcp-jp — Run your BASE shop by talking to an AI
 
-An MCP (Model Context Protocol) server that lets AI assistants such as Claude Desktop and Cursor help run a shop on BASE, the Japanese online-store platform, in Japanese.
+**v0.0.31 · 138 tools + 8 prompts + 4 resources · published on npm**
 
-> **Unofficial tool.** This project is not affiliated with BASE, Inc. It uses the BASE API v2 (beta), whose specification may change without notice. Most BASE shops are in Japan, so tool descriptions and error guidance are Japanese-first; this page is an English overview.
+An MCP (Model Context Protocol) server that lets you run a shop on BASE, the Japanese online-store platform, by talking to Claude Desktop, Cursor, or another AI assistant in Japanese. Instead of opening the admin screen and counting by hand, ask "What are this month's sales?", "Any unshipped orders?", or "Which items are running low?" and get an answer.
 
-## Highlights
+> **Unofficial tool.** Not affiliated with BASE, Inc. Uses the BASE API v2 (beta), whose specification may change without notice. Most BASE shops are in Japan, so tool descriptions and error guidance are Japanese-first; this page is the English overview.
+> Japanese: [README.md](https://github.com/5himq/base-mcp-jp/blob/main/README.md)
 
-- **Local execution, token stays on your PC**: runs over stdio; your Personal Access Token is never sent to a third-party cloud.
-- **Read-only by default, personal data masked**: customer names, addresses, phone numbers and emails are masked unless explicitly allowed by environment variable.
-- **Write tools are opt-in and two-step**: every write requires `BASE_MCP_ENABLE_WRITE=1` (or `true`) plus `confirm: true`; otherwise it returns a dry-run preview only. Writes are never auto-retried (only GET and order search are); a failed write is reported as outcome-unknown so you check state before resending. Notifications (`notify_*`) also require `confirm: true` plus `dry_run: false`, with mentions disabled. Item creation is fixed to non-public drafts. Dangerous operations (deletion, visibility toggle, dispatch, cancellation, personal-data updates) are disabled by default and require a per-group flag plus `confirm: true` plus exact target-ID re-entry (`confirm_target_id`), with an audit log containing target IDs only.
-- **Local analytics the API does not provide**: sales summaries, best sellers / dead stock, category and campaign reports, seasonality, repeat-customer insights (hashed IDs only), and Slack/Discord notifications.
+## What it can do
 
-## Tools (v0.0.30, 138 tools + 8 prompts + 4 resources)
+| Goal | Example |
+|---|---|
+| See today's state at a glance | Shop, low stock, unshipped orders, and recent sales in one call |
+| Know your sales | Totals, order count, average order value, daily trend, by payment method |
+| Never miss a shipment | Unshipped orders oldest-first, aging, picking list, packing slips |
+| Protect inventory | Low-stock and sold-out extraction, reorder candidates, stocktake sheet, slow movers |
+| Fix product pages | Detect missing descriptions/images, likely price typos, uncategorized items |
+| Know what sells | Best sellers, dead stock, category and campaign analysis, repeat rate |
+| Create and edit items | Non-public drafts, CSV bulk import, stock/price/variation/image edits |
+| Get notified | Stock, unshipped, and sales alerts to Slack/Discord; multi-shop rollup |
+| Draft copy and prices | Product descriptions, SEO titles, SNS posts, price candidates from cost and margin |
 
-- Read: `get_shop` (account email hidden by default), `shop_overview`, `recommend_tools`, `server_metrics`, `setup_diagnosis`, `list_items`, `get_item`, `list_categories`, `search_orders`, `get_order`, `list_item_images`, `list_item_variations`, `get_category`, `list_delivery_companies`
-- Analytics v0.0.14: `order_value_distribution`, `shipping_fee_analysis`, `order_item_count_distribution`, `variation_imbalance`, `stock_concentration`, `description_length_distribution`
-- Practical/safety v0.0.17: `export_catalog`, `validate_item_csv`, `clone_item_draft`, `adjust_stock`, `clear_cache`; CLI `--doctor`, `--print-config=<client>`, `--verify-audit=<file>`; env guards `BASE_MCP_PROTECTED_ITEM_IDS` and `BASE_MCP_MAX_WRITES_PER_SESSION`
-- Practical/safety v0.0.18: `import_item_csv_drafts`, `diff_catalog_preview`, `picking_list`; `BASE_ACCESS_TOKEN_FILE`, `--self-test`, protected category IDs, result size cap
-- Analytics v0.0.16: `stock_level_distribution`, `price_ending_analysis`, `shipping_by_subtotal_band`, `inventory_by_visibility`, `variation_stock_distribution`, `title_keyword_frequency`
-- Analytics v0.0.15: `order_status_breakdown`, `cancellation_analysis`, `item_visibility_summary`, `image_coverage`, `title_length_distribution`, `variation_coverage`
-- Analytics v0.0.13: `item_data_quality`, `inventory_valuation`, `duplicate_items`, `price_distribution`, `fulfillment_aging`, `search_items_local`
-- Analytics: `sales_summary`, `low_stock_items`, `shop_insights`, `best_sellers`, `category_insights`, `campaign_report`, `seasonal_forecast`, `sales_report`, `customer_insights`, `dormant_customers` (salted-hash IDs), `multi_shop_summary`, `list_shop_profiles`, `switch_shop_profile`, `draft_sns_post`, `suggest_item_copy`, `suggest_price`, `competitor_price_check`
-- Notifications: `notify_low_stock`, `notify_undispatched`, `notify_daily_sales`
-- Write (opt-in): `create_item_draft`, `update_item`, `update_stock`, `create_category`, `set_shop_memo`, `add_variation`, `update_variation`, `reorder_variations`, `create_upload_url`, `add_item_image`, `reorder_item_images`, `update_category`, `add_item_to_category`, `reorder_item`, `reorder_category`, `bulk_update_stock`, `bulk_create_item_drafts`, `bulk_add_item_images`
+All 37 official API endpoints are implemented, plus local analytics, checks, and planning tools the API does not provide.
+**The full categorized list of all 138 tools is in [docs/tools.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/tools.md)** (Japanese). You do not need to memorize tool names — the AI picks from the descriptions, and `recommend_tools` suggests candidates from a plain-language request.
 
-- Dangerous (disabled by default, per-group flag + target-ID confirmation): `delete_item`, `delete_category`, `delete_variation`, `delete_item_image`, `remove_item_from_category`, `set_item_visibility`, `dispatch_order`, `cancel_order`, `update_order_amounts`, `update_order_customer_email`, `update_order_shipping_address`, `update_order_delivery_datetime`
+## 30-second setup
 
-All 37 of the 37 official endpoints are implemented; the 12 dangerous ones are disabled by default. See [docs/api-coverage.md](docs/api-coverage.md) and [docs/design-dangerous-ops.md](docs/design-dangerous-ops.md).
+You need **Node.js 20 or later** and a BASE Personal Access Token. No OAuth app review.
 
-## Setup
-
-1. Issue a Personal Access Token at [BASE Developers](https://developers.thebase.com). Minimum scopes `user.read` / `items.read` / `orders.read` are recommended (scopes cannot be changed after issue). Never commit the token to code or a repository.
-2. Register the server in your MCP client. Published on npm as `base-mcp-jp`. **Node.js 20 or later** is required. To try it without a token, run `npx -y base-mcp-jp --mock` (`--mock` mode returns fictional data only and never calls the real API).
+1. Issue a Personal Access Token at [BASE Developers](https://developers.thebase.com). Minimum scopes `user.read` / `items.read` / `orders.read` are recommended (scopes cannot be changed after issue).
+2. Paste this into your AI client's config (Claude Desktop: `claude_desktop_config.json`, Cursor: `.cursor/mcp.json`).
 
 ```json
 {
@@ -45,11 +43,94 @@ All 37 of the 37 official endpoints are implemented; the 12 dangerous ones are d
 }
 ```
 
-Japanese documentation: [README.md](README.md). License: MIT.
+3. Restart the AI and ask it to check your shop information.
 
-- Practical v0.0.21: `reorder_suggestions`, `slow_moving_items`, `export_orders_masked`, `bulk_price_adjust_preview`, `item_health_check`, `duplicate_variation_names`
-- Practical v0.0.22: `packing_slips_masked`, `sales_goal_gap`, `price_change_simulator`, `stock_allocation_plan`, `catalog_backup_manifest`, `item_copy_fix_preview`
-- Practical v0.0.23: `operations_calendar_plan`, `bundle_candidate_plan`, `repeat_interval_plan`, `markdown_clearance_plan`, `launch_readiness_checklist`, `shipping_capacity_plan`
-- Practical v0.0.25: `demand_forecast_plan`, `price_ladder_plan`, `customer_ltv_plan`, `seasonal_item_plan`, `revenue_concentration_plan`, `fulfillment_sla_plan`
-- Practical v0.0.24: `campaign_roi_plan`, `free_shipping_threshold_plan`, `assortment_gap_plan`, `inventory_turnover_plan`, `cohort_retention_plan`, `work_queue_plan`
-- Practical v0.0.20-0.0.21: `stocktake_sheet`, `duplicate_identifiers`, `uncategorized_items`, `price_outliers`, `variation_stock_gaps`, `safe_write_plan` / `sold_out_visible_items` / `zero_price_items` / `empty_categories` / `variation_price_spread` / `hidden_with_stock` / `dispatch_checklist`
+To try it without a token, run `npx -y base-mcp-jp --mock` for a fictional-data mock mode that never calls the real API.
+Generate a config with `npx -y base-mcp-jp --print-config=cursor` (claude-desktop / cursor / vscode / codex / gemini-cli / cline / windsurf / generic), and diagnose problems with `npx -y base-mcp-jp --doctor` (never prints the token value).
+
+## Things to ask
+
+- "Summarize the current state of my shop."
+- "Show this month's sales and unshipped orders, oldest first."
+- "List items with 5 or fewer in stock — I need to restock before an event."
+- "Top 10 best sellers, and published items that have not sold recently."
+- "Which product pages are missing descriptions or images, worst first?"
+- "Draft a product description using only these facts."
+- "Suggest prices for a 500-yen cost at a 30% target margin."
+- "Notify Slack about unshipped orders — show me the message first."
+
+## Safety design
+
+The obvious worry is whether the AI can delete items, publish them, or email customers on its own. By default, it cannot.
+
+- **Read-only by default**: writes require the `BASE_MCP_ENABLE_WRITE=1` environment variable plus `confirm: true` on each call. Missing either returns a preview of the current state and impact only.
+- **Dangerous operations disabled by default**: deletion, visibility toggle, dispatch, cancellation, and personal-data updates (12 tools) additionally require a per-group flag and exact re-entry of the target ID. Executions are audit-logged (time, tool, target ID only).
+- **Customer data masked by default**: names, addresses, phone numbers, and emails are masked unless you both allow it by environment variable and explicitly request it. Customer analytics use hashed IDs only.
+- **Token stays on your PC**: local stdio execution; the token is never sent to a third-party cloud and never appears in logs, errors, or results.
+- **No double execution**: writes are never auto-retried; a failed write is reported as outcome-unknown so you check state before resending. Item creation is always a non-public draft.
+- **Guards and profiles**: protected item IDs, a per-session write cap, business profiles (`--profile=catalog|orders|analytics|marketing`), and a read-only mode (`--readonly`).
+- **Least privilege works**: a read-only-scope token cannot write even if leaked.
+
+See [docs/design-dangerous-ops.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/design-dangerous-ops.md) and [SECURITY.md](https://github.com/5himq/base-mcp-jp/blob/main/SECURITY.md).
+
+## Representative tools
+
+Full list: [docs/tools.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/tools.md).
+
+| Category | Tools |
+|---|---|
+| Start here | `shop_overview`, `get_shop`, `setup_diagnosis`, `recommend_tools` |
+| Items & stock | `list_items`, `get_item`, `low_stock_items`, `stocktake_sheet`, `export_catalog` |
+| Orders & shipping | `search_orders`, `get_order`, `picking_list`, `fulfillment_aging` |
+| Sales & analytics | `sales_summary`, `best_sellers`, `shop_insights`, `customer_insights`, `sales_report` |
+| Checks | `item_health_check`, `price_outliers`, `uncategorized_items`, `duplicate_items` |
+| Notifications & multi-shop | `notify_low_stock`, `notify_undispatched`, `notify_daily_sales`, `multi_shop_summary` |
+| Writes (opt-in) | `create_item_draft`, `import_item_csv_drafts`, `update_stock`, `adjust_stock`, `update_item` |
+| Dangerous (disabled by default) | `delete_item`, `set_item_visibility`, `dispatch_order`, `cancel_order`, and 8 more |
+
+## Notifications, multi-shop, scheduled reports
+
+- **Slack/Discord**: set `BASE_MCP_WEBHOOK_URL` to an incoming-webhook URL for stock, unshipped, and sales alerts. Preview-first by default; no customer data in messages.
+- **Multi-shop**: list shop aliases in `BASE_MCP_SHOPS` with per-shop token variables for cross-shop rollups via `multi_shop_summary`. Shop-profile switching requires confirmation.
+- **Scheduled reports**: the bundled `scripts/daily-report.mjs` sends sales/unshipped/low-stock digests from cron or GitHub Actions. See [docs/scheduled-report.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/scheduled-report.md).
+
+## FAQ
+
+### Do I need to code?
+No. Issue a token, paste one config block, then talk to the AI in Japanese.
+
+### Can the AI delete or publish items on its own?
+No. Deletion, visibility changes, dispatch, and cancellation are disabled by default; even when enabled they require confirmation and exact target-ID re-entry. All writes need both the opt-in variable and per-call confirmation.
+
+### Does customer data reach the AI?
+Masked by default. It is shown only when you allow it by environment variable and explicitly request it, e.g. for shipping work. `--mask-pii` masks all output for screen sharing.
+
+### Where is my token stored?
+Only in your PC's config file. The server runs locally and never sends the token anywhere else. Never commit it to code or a repository.
+
+### Which AI clients work?
+Any MCP client. Config generation covers Claude Desktop, Cursor, VS Code, Codex, Gemini CLI, Cline, and Windsurf.
+
+### Something is not working. Now what?
+Run `npx -y base-mcp-jp --doctor`, or ask the AI to run a setup diagnosis. It reports token presence, connectivity, likely scope gaps, and the next step.
+
+### What does it cost?
+This tool is free (MIT). The BASE API v2 (beta) is currently free with no prior review. Your AI client's own fees apply separately.
+
+## For developers
+
+```bash
+npm install
+npm test          # mock tests, never calls the real API
+npm run build
+node scripts/check-docs.mjs   # version/tool-count consistency check
+node dist/index.js --version
+```
+
+- API coverage: [docs/api-coverage.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/api-coverage.md) (37 of 37 endpoints)
+- Setup guide: [docs/setup-guide.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/setup-guide.md)
+- Recipes: [docs/recipes.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/recipes.md)
+
+## License
+
+MIT

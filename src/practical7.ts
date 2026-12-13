@@ -19,7 +19,7 @@ export function campaignRoiPlan(orders:any[],costYen:number,marginPercent=30){
 
 /** 216: 注文小計分布から送料無料ライン候補と、ライン直下注文の割合を出す。 */
 export function freeShippingThresholdPlan(orders:any[]){
-  const totals=validOrders(orders).map(orderTotal).filter(t=>t>0).sort((a,b)=>a-b);
+  const totals=validOrders(orders).map((o:any)=>num(o.subtotal??o.total??o.total_price)).filter(t=>t>0).sort((a,b)=>a-b);
   const pct=(p:number)=>totals.length?totals[Math.min(totals.length-1,Math.floor(totals.length*p))]:0;
   const candidates=[0.5,0.7,0.85].map(p=>{const th=Math.max(500,Math.round(pct(p)/500)*500);
     const below=totals.filter(t=>t<th&&t>=th*0.8).length;
@@ -36,10 +36,9 @@ export function assortmentGapPlan(items:any[]){
     {label:"3000〜9999円",min:3000,max:9999},{label:"10000円〜",min:10000,max:Infinity}];
   const cats=new Map<string,number[]>();
   for(const i of items.filter(x=>x.visible!==false&&num(x.price)>0)){
-    const c=String(i.category_name??i.category??"未分類");
-    const arr=cats.get(c)??[0,0,0,0];
+    const catNames=Array.isArray(i.categories)&&i.categories.length?i.categories.map((c:any)=>String(c?.name??c?.id??c)):[String(i.category_name??i.category??"未分類")]; // #292 実形状categories配列
     const bi=bands.findIndex(b=>num(i.price)>=b.min&&num(i.price)<=b.max);
-    if(bi>=0)arr[bi]++; cats.set(c,arr);}
+    for(const c of catNames){ const arr=cats.get(c)??[0,0,0,0]; if(bi>=0)arr[bi]++; cats.set(c,arr); } }
   const gaps:any[]=[];
   for(const [c,arr] of cats)arr.forEach((n,bi)=>{if(n===0&&arr.reduce((a,b)=>a+b,0)>=3)
     gaps.push({category:c,empty_band:bands[bi].label,category_items:arr.reduce((a,b)=>a+b,0)});});
@@ -73,7 +72,7 @@ export function cohortRetentionPlan(orders:any[]){
   const cohorts=new Map<string,{customers:number,repeaters:number}>();
   for(const months of byCustomer.values()){months.sort();const first=months[0];
     const c=cohorts.get(first)??{customers:0,repeaters:0}; c.customers++;
-    if(months.length>=2)c.repeaters++; cohorts.set(first,c);}
+    if(months.some(m=>m>first))c.repeaters++; cohorts.set(first,c);}
   const rows=[...cohorts.entries()].sort().map(([month,c])=>({cohort_month:month,...c,
     repeat_rate_percent:c.customers?round2(c.repeaters/c.customers*100):0}));
   return {cohorts:rows,note:"ハッシュ化IDのみで集計し個人は特定しません。直近コホートは観測期間が短く低く出ます。自動送信は行いません。"};

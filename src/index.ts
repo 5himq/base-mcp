@@ -18,12 +18,13 @@ import { readFileSync } from "node:fs";
 import { parseCliArgs } from "./cli.js";
 import { buildDoctor, buildClientConfig, selfTestReport, type ConfigClient } from "./practical.js";
 import { verifyAuditChain } from "./dangerous.js";
+import { assertBooleanEnv } from "./env.js";
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const cli = parseCliArgs(argv); // #91: 未知引数はfail-closed
   if (cli.selfTest) { console.log(JSON.stringify(selfTestReport(SERVER_VERSION), null, 2)); return; }
-  if (cli.doctor) { console.log(JSON.stringify(buildDoctor(process.env), null, 2)); return; }
+  if (cli.doctor) { console.log(JSON.stringify(buildDoctor(process.env, process.versions.node, argv), null, 2)); return; }
   if (cli.printConfig) { console.log(JSON.stringify(buildClientConfig(cli.printConfig as ConfigClient, true), null, 2)); return; }
   if (cli.verifyAudit) { const r = verifyAuditChain(cli.verifyAudit); console.log(JSON.stringify(r, null, 2)); if (!r.ok) process.exitCode = 1; return; }
   if (cli.version) {
@@ -50,6 +51,7 @@ async function main(): Promise<void> {
     );
     return;
   }
+  assertBooleanEnv(process.env); // #291 実起動時のみ（doctor/version/helpは除外）
   const mock = isMockMode(argv, process.env);
   const toolProfile = resolveToolProfile(argv, process.env);
   const maskPii = isMaskPiiMode(argv, process.env);

@@ -32,13 +32,16 @@ export interface WebhookEventSummary {
 export class WebhookEventCache {
   private events: WebhookEventSummary[] = [];
   private seen = new Set<string>();
-  constructor(private readonly maxEvents = 100) {}
+  constructor(private readonly maxEvents = 100, private readonly maxBytes = 10_000_000) {}
 
   /** 追加できたら true、重複なら false。 */
   add(event: WebhookEventSummary): boolean {
     if (this.seen.has(event.id)) return false;
     this.seen.add(event.id);
     this.events.push(event);
+    while (this.events.length > 1 && JSON.stringify(this.events).length > this.maxBytes) {
+      const d = this.events.shift()!; this.seen.delete(d.id);
+    }
     if (this.events.length > this.maxEvents) {
       const dropped = this.events.splice(0, this.events.length - this.maxEvents);
       for (const d of dropped) this.seen.delete(d.id);
@@ -57,13 +60,15 @@ export class WebhookEventCache {
 
 export function summarizeEvent(raw: unknown, now: Date = new Date()): WebhookEventSummary {
   const obj = (raw !== null && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const type = typeof obj.type === "string" ? obj.type
+  const rawType = typeof obj.type === "string" ? obj.type
     : typeof obj.event === "string" ? obj.event : "unknown";
+  const type = rawType.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 100) || "unknown"; // #290 ログ汚染・長さ制限
   const rawId = obj.id ?? obj.event_id;
   const id = typeof rawId === "string" || typeof rawId === "number"
     ? `${type}:${rawId}`
     : `${type}:${now.toISOString()}:${Math.random().toString(36).slice(2, 8)}`;
-  return { type, id, receivedAt: now.toISOString(), payload: maskPiiDeep(raw) };
+  const safeId = id.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 200);
+  return { type, id: safeId, receivedAt: now.toISOString(), payload: maskPiiDeep(raw) };
 }
 
 /** HMAC-SHA256署名の検証（定数時間比較）。 */
@@ -102,14 +107,23 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
 }
 
 export function startWebhookReceiver(options: WebhookReceiverOptions = {}): Promise<WebhookReceiver> {
+  if (options.secret !== undefined && options.secret.trim() === "") throw new Error("Webhook secretが空です。未設定にするか、空でない値を設定してください（無認証への倒れ防止）。"); // #290
   const cache = options.cache ?? new WebhookEventCache();
   const maxBody = options.maxBodyBytes ?? 1_000_000;
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const host = String(req.headers.host ?? "").toLowerCase();
+    if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host)) return sendJson(res, 403, { error: "forbidden host" }); // #290 DNSリバインディング対策
     const url = new URL(req.url ?? "/", "http://localhost");
     if (req.method === "GET" && url.pathname === "/health") {
       return sendJson(res, 200, { ok: true, cached_events: cache.size });
     }
     if (req.method === "GET" && url.pathname === "/events") {
+      if (options.secret) {
+        const auth = String(req.headers.authorization ?? "");
+        const given = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+        const a = Buffer.from(given), b = Buffer.from(options.secret);
+        if (!(a.length === b.length && timingSafeEqual(a, b))) return sendJson(res, 401, { error: "unauthorized" }); // #290 secret設定時は閲覧も認証必須
+      }
       return sendJson(res, 200, { events: cache.list(url.searchParams.get("type") ?? undefined) });
     }
     if (req.method !== "POST" || url.pathname !== "/webhook") {

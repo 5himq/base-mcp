@@ -6,7 +6,7 @@
  * ツール名の記載漏れを照合する。不整合があれば exit 1。
  * 使い方: node scripts/check-docs.mjs
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -34,8 +34,7 @@ check(typeof serverJson.description === "string" && serverJson.description.lengt
 check(Boolean(serverJson.websiteUrl), "server.json に websiteUrl がありません");
 
 // 環境変数全件（src/ で使う具体名。BASE_MCP_TOKEN_<ALIAS> のような動的名は除く）
-const srcAll = ["client", "server", "mock", "pii", "tool-profiles", "dangerous", "index", "profiles", "webhook", "webhook-receiver", "scheduler", "practical", "cli"]
-  .map((n) => read(`src/${n}.ts`)).join("\n");
+const srcAll = readdirSync(join(root,"src")).filter(f=>f.endsWith(".ts")).map((n) => read(`src/${n}`)).join("\n"); // #296 全src走査
 const envNames = [...new Set([...srcAll.matchAll(/\b(BASE_(?:MCP|ACCESS|API)_[A-Z][A-Z0-9_]*)\b/g)].map((m) => m[1]))]
   .filter((n) => n !== "BASE_MCP_TOKEN_" && n !== "BASE_MCP_TOKEN_SUB");
 const serverEnv = new Set((serverJson.packages?.[0]?.environmentVariables ?? []).map((e) => e.name));
@@ -55,15 +54,35 @@ for (const [file, countPattern] of [
   check(/Node\.js 20|Node 20/.test(text), `${file} に Node 20 の明記がありません`);
   check(text.includes("--mock"), `${file} に --mock の明記がありません`);
 }
-for (const file of ["README.md", "README.en.md"]) {
-  const text = read(file);
+// 全ツール名は docs/tools.md に全件、READMEは代表のみ＋全件一覧へのリンク必須
+{
+  const text = read("docs/tools.md");
   for (const tool of tools) {
-    check(text.includes(tool), `${file} にツール ${tool} の記載がありません`);
+    check(text.includes(tool), `docs/tools.md にツール ${tool} の記載がありません`);
+  }
+  check(text.includes(`v${version}`), `docs/tools.md に版数 ${version} の記載がありません`);
+  for (const file of ["README.md", "README.en.md"]) {
+    check(read(file).includes("docs/tools.md"), `${file} に全ツール一覧 docs/tools.md へのリンクがありません`);
   }
 }
 const profileTs = read("src/tool-profiles.ts");
 for (const tool of tools) check(profileTs.includes(`"${tool}"`), `src/tool-profiles.ts にツール ${tool} のプロファイル割当がありません`);
 check(read("CHANGELOG.md").includes(`## ${version}`), `CHANGELOG.md に ${version} の節がありません`);
+// #296 追加検査: package-lock版数 / JSON-LD / Prompts・Resources件数 / 旧情報 / 見出し完全一致
+check(readJson("package-lock.json").version === version, "package-lock.json の version が一致しません");
+check(readJson("package-lock.json").packages?.[""]?.version === version, "package-lock.json packages[\"\"].version が一致しません");
+const indexHtml = read("index.html");
+check(indexHtml.includes(`"softwareVersion":"${version}"`), "index.html JSON-LD softwareVersion が一致しません");
+for (const f of ["README.md","index.html"]) {
+  const t = read(f);
+  check(new RegExp(`(?<!\\d)${toolCount}ツール`).test(t), `${f} のツール数が完全一致しません`);
+  check(/Prompts ?8件/.test(t) && /Resources ?4件/.test(t), `${f} の Prompts/Resources 件数が現行（8/4）と一致しません`);
+}
+for (const f of ["docs/setup-guide.md","SECURITY.md","README.md","README.en.md"]) {
+  check(!/npm公開準備中|npm publishing is in preparation/.test(read(f)), `${f} に旧情報（npm公開準備中）が残っています`);
+}
+check(!read("README.md").includes("](docs/"), "README.md にtarballで切れる相対docsリンクが残っています");
+check(!(pkg.files||[]).includes("scripts"), "package.json files に scripts 全体が含まれています（リポジトリ前提スクリプト同梱防止）");
 
 check(!/catch\{\}/.test(serverTs), "src/server.ts に失敗を握り潰す catch{} があります（#263）");
 check(serverTs.includes("details_stats"), "src/server.ts に details_stats 開示がありません（#256）");

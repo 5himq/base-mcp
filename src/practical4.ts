@@ -39,7 +39,7 @@ export function hiddenWithStock(items:any[]){
 export function dispatchChecklist(orders:any[]){
   const rows=orders.filter(o=>!o.dispatched&&!o.cancelled&&String(o.status??"")!=="cancelled")
     .map(o=>({order_key:o.unique_key??o.id??null,ordered_at:o.ordered_at??o.created_at??null,
-      total:num(o.total??o.total_price),item_count:Array.isArray(o.items)?o.items.length:null,
+      total:num(o.total??o.total_price),item_count:o.item_count??(Array.isArray(o.items)?o.items.reduce((a:number,d:any)=>a+(d.status==="cancelled"?0:Math.max(0,num(d.amount??d.quantity??1))),0):null), // #292
       steps:["明細と在庫を照合","梱包・送り状を作成","dispatch_orderはconfirm_target_idに注文キーを正確に再入力"]}));
   return {count:rows.length,orders:rows.slice(0,50),
     note:"未発送注文の作業チェックリストです。個人情報は含みません。発送処理自体は行いません。"};

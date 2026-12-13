@@ -1,113 +1,38 @@
-# base-mcp-jp — BASE向け日本語MCPサーバー
+# base-mcp-jp — BASEショップをAIに日本語で頼める道具
 
-ネットショップ作成サービス「BASE」のショップ運営を、Claude Desktop / Cursor などのAIから日本語で支援する MCP（Model Context Protocol）サーバーです。
+**v0.0.31・138ツール＋Prompts 8件＋Resources 4件／npm公開済み**
 
-> **非公式ツールです。** 本プロジェクトは BASE 株式会社とは関係がありません。BASE API v2（β）を利用しています。β版のためAPI仕様は予告なく変更される場合があります。
+BASEのショップ運営を、Claude DesktopやCursorなどのAIに**日本語で話しかけて**頼めるようにするMCPサーバーです。
+管理画面を開いて数える代わりに、「今月の売上は？」「未発送は残ってる？」「在庫が少ない商品は？」と聞くだけで答えが返ります。
 
-English version: [README.en.md](README.en.md)
+> **非公式ツールです。** BASE株式会社とは関係がありません。BASE API v2（β）を利用しており、β版のため仕様は予告なく変わる場合があります。
+> English: [README.en.md](https://github.com/5himq/base-mcp-jp/blob/main/README.en.md)
 
-## 特徴
+![デモ](https://github.com/5himq/base-mcp-jp/blob/main/docs/demo.gif)
 
-- **日本語ファースト**：ツール説明・エラー案内・セットアップ手順をすべて日本語で完備しています。「いつ使うか」まで説明に書いてあるので、AIがツールを正しく選びやすくなります。
-- **ローカル実行でトークンを預けない**：stdio トランスポートであなたのPC内だけで動きます。Personal Access Token を第三者クラウドに渡す必要がありません。
-- **読み取り既定＋個人情報マスキング**：注文者情報（氏名・住所・電話・メール）は既定でマスキングされ、環境変数で許可したときだけ表示されます。削除・公開切替・発送・キャンセル等の危険操作は既定で全て無効です。
-- **分析ワークフロー**：BASE API にない売上集計（日別・決済手段別・未発送一覧）と在庫僅少抽出をローカル計算で補います。同人・クリエイターのイベント前在庫チェックや未発送見落とし防止に使えます。
+## 何ができるか
 
-## できること（v0.0.30・138ツール＋Prompts8件＋Resources4件、公式37エンドポイント中37件実装、npm公開済み）
+| やりたいこと | 例 |
+|---|---|
+| 今日の状態を一目で見る | ショップ・在庫僅少・未発送・直近売上を1回でまとめて取得 |
+| 売上を知る | 今月／期間別の売上合計・件数・平均単価・日別推移・決済手段別 |
+| 発送漏れを防ぐ | 未発送を古い順に一覧、滞留日数、ピッキングリスト、梱包明細 |
+| 在庫を守る | 在庫僅少・売り切れ抽出、発注候補、棚卸し表、滞留在庫 |
+| 商品ページを直す | 説明文なし・画像なし・価格の桁ミス疑い・カテゴリ未設定などを点検 |
+| 売れ筋を知る | 商品別ランキング、死に筋候補、カテゴリ別・キャンペーン別分析、リピーター率 |
+| 商品を登録・編集する | 非公開の下書き作成、CSV一括登録、在庫・価格・種類・画像の編集 |
+| 通知する | 在庫・未発送・売上をSlack／Discordへ通知、多店舗の横断集計 |
+| 文章と価格を考える | 商品説明・SEOタイトル・SNS告知の下書き、原価と利益率からの価格候補 |
 
-![デモ](docs/demo.gif)
+公式APIの37エンドポイントをすべて実装したうえで、APIにない集計・点検・計画系をローカル計算で補っています。
+**全138ツールのカテゴリ別一覧は [docs/tools.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/tools.md)** にあります。どれを使えばいいか分からなくても大丈夫です。AIが説明文を読んで選びますし、迷ったら「やりたいこと」を渡すと候補を返す `recommend_tools` もあります。
 
-| ツール | 内容 | 必要なスコープ |
-|---|---|---|
-| `get_shop` | ショップ情報取得（接続確認） | `user.read` |
-| `shop_overview` | ショップ・在庫・未発送・売上を1回で統合取得 | `user.read` / `items.read` / `orders.read` |
-| `order_value_distribution` / `shipping_fee_analysis` / `order_item_count_distribution` / `variation_imbalance` / `stock_concentration` / `description_length_distribution` | 注文金額・送料・注文点数・種類偏り・在庫集中度・説明文長さ（v0.0.14） | `orders.read` / `items.read` |
-| `stock_level_distribution` / `price_ending_analysis` / `shipping_by_subtotal_band` / `inventory_by_visibility` / `variation_stock_distribution` / `title_keyword_frequency` | 在庫水準・価格末尾・小計帯別送料・公開状態別在庫・種類在庫・商品名キーワード（v0.0.16） | `items.read` / `orders.read` |
-| `order_status_breakdown` / `cancellation_analysis` / `item_visibility_summary` / `image_coverage` / `title_length_distribution` / `variation_coverage` | 注文ステータス・キャンセル・公開状態・画像・商品名長さ・種類カバレッジ（v0.0.15） | `orders.read` / `items.read` |
-| `item_data_quality` / `inventory_valuation` / `duplicate_items` / `price_distribution` / `fulfillment_aging` / `search_items_local` | 商品品質・在庫評価・重複・価格分布・未発送滞留・商品検索（v0.0.13） | `items.read` / `orders.read` |
-| `export_catalog` / `validate_item_csv` / `clone_item_draft` / `adjust_stock` / `clear_cache` | カタログ書き出し・CSV検証・下書き複製・想定値照合付き在庫増減・キャッシュ消去（v0.0.17） | `items.read` 他 |
-| `import_item_csv_drafts` / `diff_catalog_preview` / `picking_list` | CSV下書き一括作成・カタログ差分プレビュー・未発送ピッキングリスト（v0.0.18） | `items.create` 他 |
-| `recommend_tools` | やりたいことから使うツールを推薦 | 不要 |
-| `server_metrics` | API呼び出し・エラー率・キャッシュ命中率 | 不要 |
-| `list_items` | 商品一覧（公開状態・カテゴリで絞り込み） | `items.read` |
-| `get_item` | 商品詳細（価格・在庫・種類・画像） | `items.read` |
-| `list_categories` | カテゴリ一覧 | `items.read` |
-| `search_orders` | 注文検索（マスキング既定） | `orders.read` |
-| `sales_summary` | 売上集計（ローカル計算） | `orders.read` |
-| `low_stock_items` | 在庫僅少・売り切れ抽出 | `items.read` |
-| `shop_insights` | 分析・改善提案（未発送・売り切れ・説明文なし等） | `items.read` / `orders.read` |
-| `create_item_draft` | 商品下書き作成（非公開固定・要有効化） | `items.create` |
-| `notify_low_stock` | Slack / Discordへ在庫アラート通知 | `items.read` |
-| `notify_undispatched` | 未発送アラート通知（古い順・個人情報なし） | `orders.read` |
-| `notify_daily_sales` | 売上レポート通知 | `orders.read` |
-| `multi_shop_summary` | 多店舗横断サマリー | `user.read` / `items.read` / `orders.read` |
-| `suggest_item_copy` | 商品説明・SEOタイトル補助 | `items.read`（任意） |
-| `suggest_price` | 価格提案（損益分岐・利益率） | 不要 |
-| `customer_insights` | リピーター分析（ハッシュ化IDのみ） | `orders.read` |
-| `get_order` | 注文詳細（明細・配送・決済、マスキング既定） | `orders.read` |
-| `list_item_images` / `list_item_variations` | 商品画像・種類一覧 | `items.read` |
-| `get_category` / `list_delivery_companies` | カテゴリ詳細・配送業者一覧 | `items.read` / `orders.read` |
-| `update_stock` | 在庫設定（要有効化・dry-run既定） | `items.update` |
-| `update_item` | 商品編集（要有効化・dry-run既定） | `items.update` |
-| `create_category` | カテゴリ作成（要有効化・dry-run既定） | `item_categories.write` |
-| `set_shop_memo` | 注文ショップメモ更新（要有効化） | `orders.update` |
-| `best_sellers` | 売れ筋ランキング・死に筋候補 | `orders.read` / `items.read` |
-| `category_insights` | カテゴリ別分析・カテゴリ別売上 | `items.read` / `orders.read` |
-| `campaign_report` | クーポン・流入元・経路別分析 | `orders.read` |
-| `seasonal_forecast` | 月別・曜日別推移と単純見込み | `orders.read` |
-| `sales_report` | Markdown/CSV売上レポート生成 | `orders.read` |
-| `competitor_price_check` | 競合価格ポジション確認（入力比較） | 不要 |
-| `add_variation` / `update_variation` / `reorder_variations` | 種類の追加・編集・並び替え（要有効化） | `items.update` |
-| `create_upload_url` / `add_item_image` / `reorder_item_images` | 画像アップロード先発行・画像追加・並び替え（要有効化） | `files.write` / `items.update` |
-| `update_category` / `add_item_to_category` | カテゴリ編集・商品付け（要有効化） | `item_categories.write` / `items.update` |
-| `reorder_item` / `reorder_category` | 商品・カテゴリの並び順変更（要有効化） | `items.update` / `item_categories.write` |
-| `bulk_update_stock` / `bulk_create_item_drafts` | 在庫一括設定（最大50件）・下書き一括作成（最大20件、要有効化） | `items.update` / `items.create` |
-| `setup_diagnosis` | トークン・接続・有効化フラグのセットアップ診断（個人情報なし） | `user.read` |
-| `dormant_customers` | 休眠顧客抽出（ハッシュ化IDのみ） | `orders.read` |
-| `draft_sns_post` | SNS告知文案の材料作成（投稿はしない） | `items.read`（任意） |
-| `bulk_add_item_images` | 画像アップロード先発行→追加の一括ワークフロー（要有効化、ファイル送信は利用者側） | `files.write` / `items.update` |
-| `list_shop_profiles` / `switch_shop_profile` | マルチショッププロファイル一覧・切替（切替はconfirm必須） | 不要 |
-| `delete_item` / `delete_category` / `delete_variation` / `delete_item_image` / `remove_item_from_category` | 【危険】削除系（既定無効、対象ID一致確認必須） | `items.delete` 他 |
-| `set_item_visibility` | 【危険】商品の公開・非公開切替（既定無効） | `items.publish` |
-| `dispatch_order` / `cancel_order` | 【危険】注文発送・キャンセル（既定無効、購入者へメール送信） | `orders.dispatch` / `orders.cancel` |
-| `update_order_amounts` / `update_order_customer_email` / `update_order_shipping_address` / `update_order_delivery_datetime` | 【危険】注文内容・メール・配送先・配送希望日時の更新（既定無効、マスキング維持） | `orders.update` |
+## 30秒導入
 
-書き込みは全て環境変数 `BASE_MCP_ENABLE_WRITE=1`（`true` でも可）と `confirm: true` が必要です（省略時は現在状態と影響のプレビューだけ返します）。削除・公開切替・発送・キャンセル・個人情報更新の危険操作12件は、さらにグループ別フラグ（`BASE_MCP_ENABLE_DELETE` / `BASE_MCP_ENABLE_PUBLISH` / `BASE_MCP_ENABLE_DISPATCH_CANCEL` / `BASE_MCP_ENABLE_ORDER_PERSONAL_UPDATE`）と対象IDの明示一致確認（`confirm_target_id`）が必須で、既定では全て無効です。実行は監査ログ（時刻・ツール・対象IDのみ、個人情報なし）に記録されます。全37エンドポイント中37件実装済みです。対応状況は [docs/api-coverage.md](docs/api-coverage.md)、危険操作の設計は [docs/design-dangerous-ops.md](docs/design-dangerous-ops.md)、改善候補の記録は [docs/limit-loop.md](docs/limit-loop.md) を参照してください。
+必要なのは **Node.js 20以上** と、BASEのPersonal Access Tokenだけです。OAuthアプリ申請は不要です。
 
-一覧系ツールには `compact: true` の軽量出力（トークン節約）があります。
-
-| `reorder_suggestions` / `slow_moving_items` / `export_orders_masked` / `bulk_price_adjust_preview` / `item_health_check` / `duplicate_variation_names` | 発注候補・滞留在庫・注文書き出し（個人情報なし）・価格変更プレビュー・商品健康診断・種類名重複検出（v0.0.21） | `items.read` 他 |
-| `packing_slips_masked / sales_goal_gap / price_change_simulator / stock_allocation_plan / catalog_backup_manifest / item_copy_fix_preview` | 梱包明細・売上目標逆算・価格変更試算・在庫割当計画・完全性目録・商品文整形案（v0.0.22、成果物/計画のみ） | `items.read` 他 |
-| `operations_calendar_plan / bundle_candidate_plan / repeat_interval_plan / markdown_clearance_plan / launch_readiness_checklist / shipping_capacity_plan` | 運営カレンダー・セット候補・リピート間隔・値下げ計画・発売準備・発送予測（v0.0.23、計画のみ） | `orders.read` 他 |
-| `demand_forecast_plan / price_ladder_plan / customer_ltv_plan / seasonal_item_plan / revenue_concentration_plan / fulfillment_sla_plan` | 需要予測・価格階段・LTV・季節性・売上集中・発送SLA（v0.0.25、計画のみ） | `orders.read` 他 |
-| `campaign_roi_plan / free_shipping_threshold_plan / assortment_gap_plan / inventory_turnover_plan / cohort_retention_plan / work_queue_plan` | 損益分岐・送料無料ライン・品揃え空白・在庫回転・コホート・優先作業キュー（v0.0.24、計画のみ） | `orders.read` 他 |
-| `stocktake_sheet` / `duplicate_identifiers` / `uncategorized_items` / `price_outliers` / `variation_stock_gaps` / `safe_write_plan` / `sold_out_visible_items` / `zero_price_items` / `empty_categories` / `variation_price_spread` / `hidden_with_stock` / `dispatch_checklist` | 棚卸し表・商品コード重複/欠落・カテゴリ未設定・価格桁ミス疑い・種類在庫不整合・安全な書き込み計画（v0.0.20〜0.0.21、全て読み取り/計画のみ） | `items.read` 他 |
-
-## 導入を助けるCLI（v0.0.17〜0.0.18）
-
-```bash
-npx -y base-mcp-jp --doctor          # 設定診断（接続なし、トークン値は表示しません。環境変数のタイプミスも検出）
-npx -y base-mcp-jp --print-config=cursor        # claude-desktop / cursor / vscode / generic の読み取り専用設定JSONを表示
-npx -y base-mcp-jp --verify-audit=<ファイル>     # 監査ログのハッシュチェーン検証
-```
-
-安全上限として `BASE_MCP_PROTECTED_ITEM_IDS=123,456`（保護商品は書き込み・危険操作で変更不可）と `BASE_MCP_MAX_WRITES_PER_SESSION=20`（1プロセスの確定書き込み上限）が使えます。
-
-## 導入手順
-
-### 1. Personal Access Token を発行する
-
-1. [BASE Developers](https://developers.thebase.com) にログインします。
-2. Personal Access Token を発行します。スコープは最小限の `user.read` / `items.read` / `orders.read` を推奨します（スコープと有効期限は発行後に変更できません）。
-3. 発行されたトークンを控えます。**トークンをコードやGitリポジトリに書かないでください。**
-
-### 2. MCPクライアントに登録する
-
-npm公開済みです（`base-mcp-jp`）。**Node.js 20以上**が必要です。トークンなしで試す場合は `npx -y base-mcp-jp --mock`（`--mock` モード、架空データのみ・実APIに接続しません）で起動できます。
-
-#### Claude Desktop
-
-`claude_desktop_config.json` に以下を追加します。
+1. [BASE Developers](https://developers.thebase.com) でPersonal Access Tokenを発行します。スコープは最小限の `user.read` / `items.read` / `orders.read` がおすすめです（発行後に変更できません）。
+2. 使っているAIの設定に、次を貼ります（Claude Desktopは `claude_desktop_config.json`、Cursorは `.cursor/mcp.json`）。
 
 ```json
 {
@@ -115,99 +40,107 @@ npm公開済みです（`base-mcp-jp`）。**Node.js 20以上**が必要です�
     "base": {
       "command": "npx",
       "args": ["-y", "base-mcp-jp"],
-      "env": {
-        "BASE_ACCESS_TOKEN": "ここに発行したトークン"
-      }
+      "env": { "BASE_ACCESS_TOKEN": "ここに発行したトークン" }
     }
   }
 }
 ```
 
-#### Cursor
+3. AIを再起動して、「ショップ情報を確認して」と話しかけてください。
 
-`.cursor/mcp.json` に以下を追加します。
+トークンなしで試したい場合は `npx -y base-mcp-jp --mock` で、架空データだけのモックモードが起動します（実APIには接続しません）。
+設定JSONは `npx -y base-mcp-jp --print-config=cursor`（claude-desktop / cursor / vscode / codex / gemini-cli / cline / windsurf / generic）でも作れます。うまくいかないときは `npx -y base-mcp-jp --doctor` が設定を診断します（トークンの値は表示しません）。
 
-```json
-{
-  "mcpServers": {
-    "base": {
-      "command": "npx",
-      "args": ["-y", "base-mcp-jp"],
-      "env": {
-        "BASE_ACCESS_TOKEN": "ここに発行したトークン"
-      }
-    }
-  }
-}
-```
+## 話しかけ例
 
-### 3. 使ってみる
+そのままコピーして使えます。
 
-AIに日本語で話しかけてください。
-
-- 「ショップ情報を確認して」
-- 「今月の売上と未発送の注文を教えて」
-- 「在庫が5個以下の商品を一覧にして」
-- 「公開中の商品を全部見せて」
-- 「未発送を古い順に教えて」
+- 「ショップの今の状態をまとめて教えて」
+- 「今月の売上と、未発送の注文を古い順に教えて」
+- 「在庫が5個以下の商品を一覧にして。イベント前に補充したい」
+- 「売れ筋トップ10と、最近売れていない公開中の商品を教えて」
+- 「説明文や画像が足りない商品ページを、直すべき順に教えて」
+- 「この商品の説明文の下書きを作って。事実はこれだけ使って」
 - 「原価500円、目標利益率30%で価格候補を出して」
-- 「この商品の説明文の下書きを作って」
+- 「未発送をSlackに通知して。送る前に内容を見せて」
 
 ## 安全設計
 
-- **トークンは環境変数のみ**：`BASE_ACCESS_TOKEN` から読み、ログ・エラー・戻り値に含めません。
-- **危険操作は既定無効**：削除・公開切替・発送・キャンセル・個人情報更新は、グループ別フラグ＋`confirm: true`＋対象ID一致確認の三段階がそろったときだけ実行できます。実行前に対象の現在状態と影響を表示し、監査ログ（対象IDのみ）に記録します。
-- **個人情報マスキング既定**：注文検索では氏名・住所・電話・メール・備考を伏せます。発送作業などで必要なときだけ `include_personal_info: true` を明示してください。
-- **レート制限対応**：2027年1月から導入予定の「ショップ単位60リクエスト/分」を見越し、クライアント側で間隔を空け、429 のときは `Retry-After` を尊重して再試行します。
-- **書き込みの二重実行防止（v0.0.13）**：自動再試行はGET（と注文検索）のみで、書き込み失敗は「結果不明」と明示して再送しません。呼び出し開始時に操作対象ショップを固定し、危険操作は実行直前に再照合して切替があれば中止します。API・Webhook送信にはタイムアウトがあります。
-- **最小権限トークン推奨**：読み取りスコープだけのトークンを使えば、万一漏れても書き込みはできません。
+店主が一番心配なのは「AIが勝手に消したり、公開したり、購入者にメールを送ったりしないか」だと思います。そこは既定で全部止めてあります。
 
-- **業務別ツールプロファイル（v0.0.9）**：`--profile=catalog|orders|analytics|marketing` で業務に必要なツールだけを登録できます。`--readonly`（または `--profile=readonly`）では読み取り専用ツールだけになり、書き込み・通知・店舗切替は登録自体されません。環境変数 `BASE_MCP_TOOL_PROFILE` / `BASE_MCP_READONLY=1` でも指定できます。
-- **PII自動マスキング（v0.0.9）**：`--mask-pii`（`BASE_MCP_MASK_PII=1`）で全ツール出力の氏名・連絡先・住所や、自由文中のメール・電話・郵便番号を伏せます。画面共有・録画時に使ってください。解除許可より優先されます。
-- **Webhook受信（v0.0.9）**：`--webhook-receiver` で `127.0.0.1` のみに受信基盤を併走させ、イベントの重複排除と状態キャッシュができます。外部公開はしません。詳細は docs/webhook-receiver.md（公式Webhook仕様は未確認と明記）。
-- **インジェクション防御・不変監査証跡（v0.0.10）**：商品説明・備考等の外部由来の自由文を全出力で走査し、隠し文字を除去、命令らしい文言には警告を付けます。危険操作の監査ログはファイル保存時にハッシュチェーン化され、書き換えを検知できます。詳細は docs/security-scheduler.md。
-- **スケジュール自律実行（v0.0.10）**：`--scheduler=<設定JSON>` で在庫・未発送・売上チェックを時間駆動で併走させます。読み取り・集計のみで、書き込み・危険操作は設定できません。詳細は docs/security-scheduler.md。
+- **読み取りが既定**：書き込みは環境変数 `BASE_MCP_ENABLE_WRITE=1` を付け、さらに1回ごとに `confirm: true` を付けたときだけ実行されます。どちらか欠けると、現在状態と影響の**プレビューだけ**が返ります。
+- **危険操作は既定無効**：削除・公開／非公開の切替・発送・キャンセル・注文の個人情報更新（12件）は、グループ別フラグ＋確認＋**対象IDの正確な再入力**がそろったときだけ動きます。実行は監査ログ（時刻・ツール・対象IDのみ）に残ります。
+- **購入者情報は伏せて返す**：注文の氏名・住所・電話・メールは既定でマスキングされます。発送作業で必要なときだけ、許可の環境変数と明示指定の両方を付けます。顧客分析はハッシュ化IDだけで行います。
+- **トークンはあなたのPCの中だけ**：ローカル実行（stdio）なので、トークンを第三者のクラウドに預けません。ログ・エラー・戻り値にも含めません。
+- **二重実行を防ぐ**：書き込みは自動再試行しません。失敗したら「結果不明」と明示するので、状態を確認してからやり直せます。商品作成は常に非公開の下書きで、公開はできません。
+- **上限と保護**：触らせたくない商品IDの保護、1セッションの書き込み上限、業務別にツールだけを出すプロファイル（`--profile=catalog|orders|analytics|marketing`）、読み取り専用モード（`--readonly`）があります。
+- **最小権限が効く**：読み取りスコープだけのトークンなら、万一漏れても書き込みはできません。
 
-## 開発
+詳しくは [docs/design-dangerous-ops.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/design-dangerous-ops.md) と [SECURITY.md](https://github.com/5himq/base-mcp-jp/blob/main/SECURITY.md) を参照してください。
+
+## 代表ツール
+
+全件は [docs/tools.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/tools.md) にあります。日常で使うのはこのあたりです。
+
+| 分類 | 代表ツール |
+|---|---|
+| まず使う | `shop_overview`（総合概要）、`get_shop`（接続確認）、`setup_diagnosis`（診断）、`recommend_tools`（ツール推薦） |
+| 商品・在庫 | `list_items`、`get_item`、`low_stock_items`、`stocktake_sheet`（棚卸し表）、`export_catalog` |
+| 注文・発送 | `search_orders`、`get_order`、`picking_list`、`fulfillment_aging`（未発送滞留） |
+| 売上・分析 | `sales_summary`、`best_sellers`、`shop_insights`（改善提案）、`customer_insights`、`sales_report` |
+| 点検 | `item_health_check`、`price_outliers`（桁ミス疑い）、`uncategorized_items`、`duplicate_items` |
+| 通知・多店舗 | `notify_low_stock`、`notify_undispatched`、`notify_daily_sales`、`multi_shop_summary` |
+| 書き込み（要有効化） | `create_item_draft`、`import_item_csv_drafts`、`update_stock`、`adjust_stock`、`update_item` |
+| 危険操作（既定無効） | `delete_item`、`set_item_visibility`、`dispatch_order`、`cancel_order` ほか8件 |
+
+## 通知・多店舗・定期レポート
+
+- **Slack／Discord通知**：環境変数 `BASE_MCP_WEBHOOK_URL` にIncoming Webhook URLを設定すると、在庫・未発送・売上を通知できます。送信はプレビュー確認が既定で、本文に購入者情報は含みません。
+- **多店舗**：`BASE_MCP_SHOPS` に店舗名を並べ、各トークンを環境変数に置くと、`multi_shop_summary` で横断集計できます。店舗プロファイルの切替もできます（切替は確認必須）。
+- **定期レポート**：同梱の `scripts/daily-report.mjs` で、cronやGitHub Actionsから売上・未発送・在庫僅少を定期通知できます。手順は [docs/scheduled-report.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/scheduled-report.md)。
+
+## FAQ
+
+### プログラミングができなくても使えますか？
+はい。やることは、トークンを発行して設定JSONを1回貼ることだけです。あとは日本語で話しかけます。コードを書く必要はありません。
+
+### AIが勝手に商品を消したり公開したりしませんか？
+しません。削除・公開切替・発送・キャンセルは既定で無効で、有効化しても対象IDの再入力と確認がそろわないと実行されません。書き込み全般も、許可の環境変数と確認の両方が必要です。
+
+### 購入者の住所やメールがAIに渡りませんか？
+既定では伏せて返します。発送作業などで必要なときだけ、あなたが許可を設定して明示した場合に表示されます。画面共有用に全出力を伏せる `--mask-pii` もあります。
+
+### トークンはどこに保存されますか？
+あなたのPCの設定ファイルの中だけです。このサーバーはローカルで動き、トークンを外部へ送りません。トークンをコードやGitリポジトリに書かないでください。
+
+### 同人・クリエイターのショップでも使えますか？
+はい。イベント前の在庫チェック、未発送の見落とし防止、告知文の下書きを想定して作っています。
+
+### 対応しているAIは？
+MCPに対応したクライアント全般です。設定JSONの生成はClaude Desktop、Cursor、VS Code、Codex、Gemini CLI、Cline、Windsurfに対応しています。
+
+### うまく動かないときは？
+`npx -y base-mcp-jp --doctor` で設定を診断するか、AIに「セットアップを診断して」と頼んでください。トークンの有無・接続・スコープ不足の可能性と次の一手が返ります。
+
+### 料金はかかりますか？
+このツールは無料（MITライセンス）です。BASE API v2（β）も現状は無料で、事前審査なしにトークンを発行できます。AI側の利用料は各サービスによります。
+
+## 開発者向け
 
 ```bash
 npm install
-npm test        # モックテスト（実APIには接続しません）
-npm run build   # dist/ へビルド
-npm run dev     # tsx で直接起動（要 BASE_ACCESS_TOKEN）
-node scripts/check-docs.mjs  # 版数・ツール数のdocs整合性チェック
-node dist/index.js --version  # バージョン表示（未知のCLI引数はエラーで起動しません）
+npm test          # モックテスト（実APIには接続しません）
+npm run build
+node scripts/check-docs.mjs   # 版数・ツール数の整合性チェック
+node dist/index.js --version
 ```
+
+- 公式API対応状況：[docs/api-coverage.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/api-coverage.md)（37エンドポイント中37件）
+- セットアップ詳細：[docs/setup-guide.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/setup-guide.md)
+- 活用レシピ：[docs/recipes.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/recipes.md)
 
 ## ライセンス
 
 MIT
 
-## よくある質問
-
-### BASE MCPとは何ですか？
-BASEのネットショップ運営を、Claude DesktopやCursorなどのAIから日本語で操作できるMCPサーバーです。商品一覧・在庫確認・注文検索・売上集計・未発送チェックをAIに頼めます。
-
-### BASE APIをAIから使うには？
-BASE DevelopersでPersonal Access Tokenを発行し、本サーバーの環境変数に設定するだけです。OAuthアプリ申請は不要です。
-
-### 同人・クリエイターのBASEショップでも使えますか？
-はい。在庫僅少抽出と未発送一覧は、イベント前の在庫チェックや発送漏れ防止を想定して作っています。
-
-## キーワード
 BASE MCP / BASE API / ネットショップ AI / EC AI連携 / Claude BASE / Cursor BASE / 同人ショップ 在庫管理 / 未発送チェック
-
-## English Overview
-base-mcp-jp is a Japanese-first MCP (Model Context Protocol) server for BASE (thebase.com), a Japanese e-commerce platform. It lets Claude Desktop, Cursor, and other AI clients check items, stock, orders, and sales summaries in Japanese. Local stdio execution, read-only by default, personal information masked by default. Unofficial open-source project, not affiliated with BASE, Inc.
-
-## Slack / Discord 通知連携
-環境変数 `BASE_MCP_WEBHOOK_URL` にSlackまたはDiscordのIncoming Webhook URLを設定すると、`notify_low_stock`（在庫）・`notify_undispatched`（未発送）・`notify_daily_sales`（売上）を通知できます。各ツールは `dry_run` 既定trueで、送信には `confirm: true` と `dry_run: false` の両方が必要です。メンションは無効化され、長文は分割送信されます。Webhook URLはSlack/Discord公式ホストのhttpsのみ許可します。通知本文に注文者情報は含まれません。
-
-## 多店舗
-環境変数 `BASE_MCP_SHOPS` に店舗エイリアスをカンマ区切りで並べ、各トークンを `BASE_MCP_TOKEN_<エイリアス大文字>` に設定すると、`multi_shop_summary` で複数ショップの売上・未発送・在庫僅少を横断集計できます。
-
-## 定期レポート
-`scripts/daily-report.mjs` で売上・未発送・在庫僅少をcronやGitHub Actionsから定期通知できます。手順は [docs/scheduled-report.md](docs/scheduled-report.md) を参照してください。
-
-## 活用事例
-[docs/case-study.md](docs/case-study.md) に想定例と実事例テンプレートがあります。

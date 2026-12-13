@@ -1,10 +1,11 @@
+import { csvCell } from "./practical.js";
 /** v0.0.19 候補165〜170: 実用性・安全性・導入容易性。 */
 const num=(v:any)=>Number(v??0)||0;
 const name=(i:any)=>String(i?.name??i?.title??"");
 export function reorderSuggestions(items:any[],orders:any[],days=30,leadDays=7){
   const sold=new Map<string,number>();
   for(const o of orders){ if(o.status==="cancelled")continue;
-    for(const d of (o.order_items??o.items??o.details??[])){ const k=String(d.item_id??d.id??d.name??""); sold.set(k,(sold.get(k)??0)+num(d.amount??d.quantity??1)); } }
+    for(const d of (o.order_items??o.items??o.details??[])){ if(d.status==="cancelled")continue; const q=num(d.amount??d.quantity??1); if(q<=0)continue; const k=String(d.item_id??d.id??d.name??""); sold.set(k,(sold.get(k)??0)+q); } } // #292
   const rows=items.map(i=>{const s=sold.get(String(i.id))??sold.get(name(i))??0;const daily=s/Math.max(1,days);const stock=num(i.stock);
     const daysLeft=daily>0?stock/daily:null;const suggested=daily>0?Math.max(0,Math.ceil(daily*leadDays*2-stock)):0;
     return {item_id:i.id,name:name(i),stock,sold_in_period:s,estimated_days_left:daysLeft===null?null:Math.round(daysLeft*10)/10,suggested_reorder_qty:suggested};})
@@ -14,16 +15,15 @@ export function reorderSuggestions(items:any[],orders:any[],days=30,leadDays=7){
 export function slowMovingItems(items:any[],orders:any[],minStock=1){
   const sold=new Set<string>();
   for(const o of orders){ if(o.status==="cancelled")continue;
-    for(const d of (o.order_items??o.items??o.details??[])){ sold.add(String(d.item_id??d.id??"")); sold.add(String(d.name??"")); } }
+    for(const d of (o.order_items??o.items??o.details??[])){ if(d.status==="cancelled"||num(d.amount??d.quantity??1)<=0)continue; sold.add(String(d.item_id??d.id??"")); sold.add(String(d.name??"")); } } // #292
   const rows=items.filter(i=>num(i.stock)>=minStock&&!sold.has(String(i.id))&&!sold.has(name(i)))
     .map(i=>({item_id:i.id,name:name(i),price:num(i.price),stock:num(i.stock),inventory_value:num(i.price)*num(i.stock),visible:i.visible??null}))
     .sort((a,b)=>b.inventory_value-a.inventory_value);
   return {count:rows.length,total_inventory_value:rows.reduce((s,r)=>s+r.inventory_value,0),items:rows.slice(0,50),note:"対象期間に販売明細が確認できなかった在庫商品です。値下げ・削除はしません。"};
 }
-const csvCell=(v:unknown)=>{let s=v==null?"":String(v);if(/^[=+\-@\t\r]/.test(s))s=`'${s}`;return `"${s.replace(/"/g,'""')}"`;};
 export function exportOrdersMasked(orders:any[],format="json"){
   const rows=orders.map(o=>({unique_key:o.unique_key??null,ordered_at:o.ordered_at??o.created_at??null,status:o.status??null,
-    total:num(o.total??o.total_amount),shipping_fee:num(o.shipping_fee),item_count:(o.order_items??o.items??[]).length||num(o.item_count)}));
+    total:num(o.total??o.total_amount),shipping_fee:num(o.shipping_fee),item_count:o.item_count??(o.order_items??o.items??[]).reduce((a:number,d:any)=>a+(d.status==="cancelled"?0:Math.max(0,num(d.amount??d.quantity??1))),0)})); // #292
   if(format==="csv"){const head=["unique_key","ordered_at","status","total","shipping_fee","item_count"];
     return {format,count:rows.length,csv:[head,...rows.map(r=>head.map(h=>(r as any)[h]))].map(r=>r.map(csvCell).join(",")).join("\n"),personal_info_included:false};}
   return {format,count:rows.length,orders:rows,personal_info_included:false};
