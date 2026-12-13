@@ -12,7 +12,7 @@ export function operationsCalendarPlan(orders:any[],startDate:string,periodDays=
     const dow=(new Date(d.getTime()+9*3600000).getUTCDay()+6)%7; byDow[dow]+=num(o.total??o.total_price); cnt[dow]++;}
   const weeks=Math.max(1,periodDays/7);
   const dowOccurrences=new Array(7).fill(0); // #295 曜日ごとの出現回数で割る
-  { const end=new Date(startDate+"T00:00:00Z"); for(let k=1;k<=periodDays;k++){const d=new Date(end.getTime()-k*86400000); dowOccurrences[(d.getUTCDay()+6)%7]++;} }
+  { const end=new Date(startDate+"T00:00:00Z"); for(let k=0;k<periodDays;k++){const d=new Date(end.getTime()-k*86400000); dowOccurrences[(d.getUTCDay()+6)%7]++;} }
   const dowNames=["月","火","水","木","金","土","日"];
   const days:any[]=[]; const base=new Date(startDate+"T00:00:00Z");
   for(let k=0;k<7;k++){const d=new Date(base.getTime()+k*86400000);const dow=(d.getUTCDay()+6)%7;
@@ -25,18 +25,19 @@ export function operationsCalendarPlan(orders:any[],startDate:string,periodDays=
 /** 206: 同時購入の共起から、セット販売候補ペアを抽出する（作成はしない）。 */
 export function bundleCandidatePlan(orders:any[],minCount=2){
   const pair=new Map<string,any>(); const single=new Map<string,number>();
-  for(const o of validOrders(orders)){
-    const ids:string[]=[...new Set<string>(linesOf(o).map((it:any)=>String(it.item_id??it.id??it.name??"")).filter(Boolean))].sort();
+  const withLines=validOrders(orders).filter(o=>linesOf(o).some((it:any)=>it.status!=="cancelled"&&num(it.quantity??it.count??1)>0)); // #299 母集団統一
+  for(const o of withLines){
+    const ids:string[]=[...new Set<string>(linesOf(o).filter((it:any)=>it.status!=="cancelled"&&num(it.quantity??it.count??1)>0).map((it:any)=>String(it.item_id??it.id??it.name??"")).filter(Boolean))].sort();
     for(const id of ids)single.set(id,(single.get(id)??0)+1);
     for(let a=0;a<ids.length;a++)for(let b=a+1;b<ids.length;b++){
       const k=ids[a]+"|"+ids[b]; const cur=pair.get(k)??{item_ids:[ids[a],ids[b]],co_orders:0};
       cur.co_orders++; pair.set(k,cur);}}
-  const totalOrders=Math.max(1,validOrders(orders).length);
+  const totalOrders=Math.max(1,withLines.length); // #299
   const rows=[...pair.values()].filter(r=>r.co_orders>=minCount).map(r=>({...r,
     lift:round2(r.co_orders*totalOrders/Math.max(1,(single.get(r.item_ids[0])??1)*(single.get(r.item_ids[1])??1))), // #295 真のリフト値
     co_rate:round2(r.co_orders/Math.max(1,Math.min(single.get(r.item_ids[0])??1,single.get(r.item_ids[1])??1)))}))
-    .sort((a,b)=>b.co_orders-a.co_orders).slice(0,30);
-  return {count:rows.length,pairs:rows,note:"明細が取得できた注文の共起です。セット商品の自動作成・価格設定は行いません。"};
+    .sort((a,b)=>b.co_orders-a.co_orders);
+  return {count:rows.length,shown:Math.min(rows.length,30),pairs:rows.slice(0,30),note:"明細が取得できた注文の共起です。セット商品の自動作成・価格設定は行いません。"};
 }
 
 /** 207: リピート購入間隔の集計から、次回案内の目安時期を出す（個人特定なし）。 */
@@ -71,8 +72,8 @@ export function markdownClearancePlan(items:any[],orders:any[],days=90){
         {after_days:0,percent:-10,new_price:Math.round(num(i.price)*0.9)},
         {after_days:14,percent:-20,new_price:Math.round(num(i.price)*0.8)},
         {after_days:30,percent:-30,new_price:Math.round(num(i.price)*0.7)}]:[]} ;})
-    .filter(r=>r.schedule.length).sort((a,b)=>b.inventory_value_yen-a.inventory_value_yen).slice(0,30);
-  return {count:rows.length,items:rows,note:"販売速度と在庫評価額からの値下げ案です。価格は変更しません。原価は考慮していないため、利益率は人間が確認してください。"};
+    .filter(r=>r.schedule.length).sort((a,b)=>b.inventory_value_yen-a.inventory_value_yen);
+  return {count:rows.length,shown:Math.min(rows.length,30),items:rows.slice(0,30),note:"販売速度と在庫評価額からの値下げ案です。価格は変更しません。原価は考慮していないため、利益率は人間が確認してください。"};
 }
 
 /** 209: 非公開商品の発売準備チェック（不足項目と準備率）を生成する。 */
@@ -88,14 +89,14 @@ export function launchReadinessChecklist(items:any[]){
     const done=checks.filter(c=>c.ok).length;
     return {item_id:i.id,name:name(i),readiness_percent:Math.round(done/checks.length*100),
       missing:checks.filter(c=>!c.ok).map(c=>c.label)};})
-    .sort((a,b)=>b.readiness_percent-a.readiness_percent).slice(0,50);
-  return {count:rows.length,items:rows,note:"非公開商品の準備状況です。自動公開は行いません。"};
+    .sort((a,b)=>b.readiness_percent-a.readiness_percent);
+  return {count:rows.length,shown:Math.min(rows.length,50),items:rows.slice(0,50),note:"非公開商品の準備状況です。自動公開は行いません。"};
 }
 
 /** 210: 未発送量と1日の発送能力から、完了見込み日を予測する。 */
 export function shippingCapacityPlan(orders:any[],capacityPerDay:number,startDate:string){
   const pending=validOrders(orders).filter(o=>!o.dispatched);
-  const units=pending.reduce((s,o)=>s+Math.max(1,linesOf(o).reduce((a:number,it:any)=>a+(it.status==="cancelled"?0:Math.max(0,num(it.quantity??it.count??1))),0)),0);
+  const units=pending.reduce((s,o)=>s+Math.max(1,num(o.item_count)||linesOf(o).reduce((a:number,it:any)=>a+(it.status==="cancelled"?0:Math.max(0,num(it.quantity??it.count??1))),0)),0);
   const cap=Math.max(1,capacityPerDay);
   const daysNeeded=pending.length?Math.ceil(pending.length/cap):0;
   const base=new Date(startDate+"T00:00:00Z");

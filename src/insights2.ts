@@ -26,13 +26,13 @@ export function duplicateItems(items:ItemFull[]){
 export function priceDistribution(items:ItemFull[]){
   const ps=items.map(i=>i.price).filter((p):p is number=>typeof p==="number"&&p>0).sort((a,b)=>a-b);
   if(!ps.length)return {scanned:items.length,priced:0};
-  const q=(f:number)=>ps[Math.min(ps.length-1,Math.floor(f*ps.length))];
+  const q=(f:number)=>f===.5?(ps.length%2?ps[Math.floor(ps.length/2)]:(ps[ps.length/2-1]+ps[ps.length/2])/2):ps[Math.max(0,Math.ceil(f*ps.length)-1)]; // #303
   const bands=[0,1000,3000,5000,10000,30000,Infinity]; const hist=bands.slice(0,-1).map((lo,idx)=>({min:lo,max:bands[idx+1]===Infinity?null:bands[idx+1]-1,count:ps.filter(p=>p>=lo&&p<bands[idx+1]).length}));
   return {scanned:items.length,priced:ps.length,min:ps[0],p25:q(.25),median:q(.5),p75:q(.75),max:ps[ps.length-1],mean:Math.round(ps.reduce((a,b)=>a+b,0)/ps.length),histogram:hist};
 }
 export function fulfillmentAging(orders:Array<{unique_key:string;status:string;ordered_at:string;delivery?:{dispatched_at?:string|null}}>,now=new Date()){
   const buckets={"0-1d":0,"2-3d":0,"4-7d":0,"8d+":0}; const oldest:Array<{unique_key:string;age_days:number;status:string}>=[];
-  for(const o of orders){ if(o.status==="cancelled"||o.delivery?.dispatched_at)continue;
+  for(const o of orders){ const oo=o as any; if(o.status==="cancelled"||o.status==="dispatched"||oo.dispatched||oo.dispatched_at||o.delivery?.dispatched_at)continue; // #300
     const age=Math.floor((now.getTime()-new Date(o.ordered_at).getTime())/86400000); if(Number.isNaN(age))continue;
     if(age<=1)buckets["0-1d"]++; else if(age<=3)buckets["2-3d"]++; else if(age<=7)buckets["4-7d"]++; else buckets["8d+"]++;
     oldest.push({unique_key:o.unique_key,age_days:age,status:o.status}); }
@@ -40,7 +40,7 @@ export function fulfillmentAging(orders:Array<{unique_key:string;status:string;o
   return {undispatched:oldest.length,buckets,oldest:oldest.slice(0,50)};
 }
 export function searchItemsLocal(items:ItemFull[],query:string){
-  const q=norm(query); const hits=items.filter(i=>norm(`${i.name??""} ${i.detail??i.description??""}`).includes(q))
+  const q=norm(query); if(!q) return {query,scanned:items.length,hits:0,items:[],note:"検索語が空白・記号のみのため0件です。"}; const hits=items.filter(i=>norm(`${i.name??""} ${i.detail??i.description??""}`).includes(q))
     .map(i=>({item_id:i.id,item_name:i.name??null,price:i.price??null,stock:i.stock??null,visible:i.visible??null}));
   return {query,scanned:items.length,hits:hits.length,items:hits.slice(0,100)};
 }

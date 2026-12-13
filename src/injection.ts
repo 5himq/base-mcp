@@ -49,12 +49,12 @@ return findings;
 */
 export function guardOutput<T>(value: T): { value: T; findings: InjectionFinding[]} {
 const findings: InjectionFinding[] = [];
-const walk = (v: unknown, path: string): unknown => {
+const walk = (v: unknown, path: string, depth=0): unknown => { if(depth>50) return "***"; // #370
 if (typeof v === "string") {
 findings.push(...scanText(v, path));
 return stripHiddenChars(v);
 }
-if (Array.isArray(v)) return v.map((x, i) => walk(x, `${path}[${i}]`));
+if (Array.isArray(v)) return v.map((x, i) => walk(x, `${path}[${i}]`, depth+1)); // #370
 if (v!== null && typeof v === "object") {
 const out: Record<string, unknown> = {};
 for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
@@ -62,7 +62,7 @@ const cleanKey = stripHiddenChars(k);
 const keyFindings = scanText(cleanKey, path === "$"? "$key": `${path}.$key`);
 findings.push(...keyFindings);
 const segment = keyFindings.length > 0? "$key": cleanKey;
-out[cleanKey] = walk(x, path === "$"? segment: `${path}.${segment}`);
+out[cleanKey] = walk(x, path === "$"? segment: `${path}.${segment}`, depth+1); // #370
 }
 return out;
 }

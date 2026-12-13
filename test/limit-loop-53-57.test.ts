@@ -125,9 +125,9 @@ describe("#56 Webhook受信基盤", () => {
     receiver = await startWebhookReceiver({ port: 0, onEvent: (e) => seen.push(e.type) });
     const base = `http://127.0.0.1:${receiver.port()}`;
     const payload = { type: "order.created", id: "evt-1", customer: { email: "a@example.jp", customer_name: "山田" } };
-    const r1 = await fetch(`${base}/webhook`, { method: "POST", body: JSON.stringify(payload) });
+    const r1 = await fetch(`${base}/webhook`, { method: "POST", body: JSON.stringify(payload), headers: { "content-type": "application/json" } });
     expect((await r1.json()).duplicate).toBe(false);
-    const r2 = await fetch(`${base}/webhook`, { method: "POST", body: JSON.stringify(payload) });
+    const r2 = await fetch(`${base}/webhook`, { method: "POST", body: JSON.stringify(payload), headers: { "content-type": "application/json" } });
     expect((await r2.json()).duplicate).toBe(true);
     expect(seen).toEqual(["order.created"]);
     const events = (await (await fetch(`${base}/events`)).json()).events;
@@ -142,10 +142,10 @@ describe("#56 Webhook受信基盤", () => {
     receiver = await startWebhookReceiver({ port: 0, secret: "test-secret" });
     const base = `http://127.0.0.1:${receiver.port()}`;
     const body = JSON.stringify({ type: "item.updated", id: 7 });
-    const bad = await fetch(`${base}/webhook`, { method: "POST", body, headers: { "x-signature": "deadbeef" } });
+    const bad = await fetch(`${base}/webhook`, { method: "POST", body, headers: { "content-type": "application/json", "x-signature": "deadbeef" } });
     expect(bad.status).toBe(401);
     const sig = createHmac("sha256", "test-secret").update(body).digest("hex");
-    const good = await fetch(`${base}/webhook`, { method: "POST", body, headers: { "x-base-signature": `sha256=${sig}` } });
+    const good = await fetch(`${base}/webhook`, { method: "POST", body, headers: { "content-type": "application/json", "x-base-signature": `sha256=${sig}` } });
     expect(good.status).toBe(200);
   });
 

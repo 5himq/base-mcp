@@ -2,7 +2,7 @@
 import type { ItemFull } from "./insights2.js";
 export interface OrderLike{status:string;item_count?:number;amounts?:{total?:number;subtotal?:number;shipping_fee?:number}}
 const valid=(o:OrderLike[])=>o.filter(x=>x.status!=="cancelled");
-const q=(ps:number[],f:number)=>ps[Math.min(ps.length-1,Math.floor(f*ps.length))];
+const q=(ps:number[],f:number)=>f===.5?(ps.length%2?ps[Math.floor(ps.length/2)]:(ps[ps.length/2-1]+ps[ps.length/2])/2):ps[Math.max(0,Math.ceil(f*ps.length)-1)]; // #303
 export function orderValueDistribution(orders:OrderLike[]){
  const ps=valid(orders).map(o=>o.amounts?.total).filter((p):p is number=>typeof p==="number"&&p>=0).sort((a,b)=>a-b);
  if(!ps.length)return{orders:0};

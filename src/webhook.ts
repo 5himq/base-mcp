@@ -19,6 +19,9 @@ export function classifyWebhookUrl(raw: string): WebhookKind {
   } catch {
     throw new Error("BASE_MCP_WEBHOOK_URL の形式が正しくありません。Slack/DiscordのIncoming Webhook URLを設定してください。");
   }
+  if (url.username || url.password || (url.port && url.port!=="443") || url.search || url.hash) { // #369
+    throw new Error("BASE_MCP_WEBHOOK_URL は userinfo・非443ポート・クエリ・フラグメントを含められません。公式のIncoming Webhook URLを設定してください。");
+  }
   if (url.protocol !== "https:") {
     throw new Error("BASE_MCP_WEBHOOK_URL は https のURLだけ許可します。Slack/DiscordのIncoming Webhook URLを設定してください。");
   }
@@ -42,7 +45,10 @@ export function neutralizeMentions(text: string): string {
     .replace(/@(everyone|here)\b/gi, "@\u200b$1")
     .replace(/<!(channel|here|everyone)>/gi, "<\u200b!$1>")
     .replace(/<@([!&]?\d+)>/g, "<\u200b@$1>")
-    .replace(/<#(\d+)>/g, "<\u200b#$1>");
+    .replace(/<#(\d+)>/g, "<\u200b#$1>")
+    .replace(/<@([UW][A-Z0-9]+)>/g, "<\u200b@$1>") // #369 Slack user
+    .replace(/<!subteam\^([A-Z0-9]+)(\|[^>]*)?>/g, "<\u200b!subteam^$1$2>") // #369 Slack group
+    .replace(/@(channel|here|everyone)\b/gi, "@\u200b$1"); // #369 Slack全体
 }
 
 /** 長文を上限文字数以内に分割する（改行優先、1行が長い場合は強制分割）。 */

@@ -465,7 +465,7 @@ describe("危険操作12件（v0.0.6）", () => {
     const entry = audit.at(-1)!;
     expect(entry.tool).toBe("delete_item");
     expect(entry.target_id).toBe("101");
-    expect(Object.keys(entry).sort()).toEqual(["group", "result", "target_id", "tool", "ts"]);
+    expect(Object.keys(entry).sort()).toEqual(["group", "profile", "result", "target_id", "tool", "ts"]);
   });
 
   it("公開切替は現在状態との差分を表示して実行できる", async () => {

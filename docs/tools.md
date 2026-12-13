@@ -1,6 +1,6 @@
 # 全ツール一覧（138ツール）
 
-v0.0.31 時点の全138ツールです。READMEには代表的なものだけを載せ、ここに全件をカテゴリ別にまとめています。
+v0.0.40 時点の全138ツールです。READMEには代表的なものだけを載せ、ここに全件をカテゴリ別にまとめています。
 書き込みは環境変数 `BASE_MCP_ENABLE_WRITE=1` と `confirm: true` が必要で、省略時はプレビューだけを返します。危険操作は既定無効です（詳細はREADMEの安全設計）。
 
 ## まず使う・接続確認（9件）
@@ -32,7 +32,7 @@ v0.0.31 時点の全138ツールです。READMEには代表的なものだけを
 | `export_catalog` | 商品カタログ書き出し。商品とカテゴリをバックアップ・移行・棚卸し用に書き出します。 |
 | `diff_catalog_preview` | カタログ差分プレビュー。過去にexport_catalogで書き出した商品配列と現在の商品を比べ、追加・消滅・変更（名前・価格・在庫・公開状態）を返します。 |
 | `stocktake_sheet` | 棚卸し表。商品のシステム在庫を棚卸し表（CSV/JSON、実数記入欄付き）で返します。 |
-| `catalog_backup_manifest` | 運営カレンダー案。過去注文の曜日パターンから向こう7日の期待注文数・売上と重点作業案を返します。 |
+| `catalog_backup_manifest` | カタログ完全性目録。商品ごとのSHA-256と全体ハッシュを生成し、書き出しの改変・欠落確認に使えます。 |
 
 ## 注文・発送を見る（11件）
 
@@ -69,28 +69,28 @@ v0.0.31 時点の全138ツールです。READMEには代表的なものだけを
 
 | ツール | できること |
 |---|---|
-| `item_data_quality` | 未発送滞留分析。未発送注文の滞留日数を区分集計し古い順に返します。 |
-| `inventory_valuation` | 未発送滞留分析。未発送注文の滞留日数を区分集計し古い順に返します。 |
-| `duplicate_items` | 未発送滞留分析。未発送注文の滞留日数を区分集計し古い順に返します。 |
-| `price_distribution` | 未発送滞留分析。未発送注文の滞留日数を区分集計し古い順に返します。 |
-| `variation_imbalance` | variation_imbalance。 |
-| `stock_concentration` | stock_concentration。 |
-| `description_length_distribution` | description_length_distribution。 |
-| `order_value_distribution` | order_value_distribution。 |
-| `shipping_fee_analysis` | shipping_fee_analysis。 |
-| `order_item_count_distribution` | order_item_count_distribution。 |
-| `order_status_breakdown` | order_status_breakdown。 |
-| `cancellation_analysis` | 商品カタログ書き出し。 |
-| `item_visibility_summary` | 商品カタログ書き出し。商品とカテゴリをバックアップ・移行・棚卸し用に書き出します。 |
-| `image_coverage` | 商品カタログ書き出し。商品とカテゴリをバックアップ・移行・棚卸し用に書き出します。 |
-| `title_length_distribution` | 商品カタログ書き出し。商品とカテゴリをバックアップ・移行・棚卸し用に書き出します。 |
-| `variation_coverage` | 商品カタログ書き出し。商品とカテゴリをバックアップ・移行・棚卸し用に書き出します。 |
-| `stock_level_distribution` | 商品カタログ書き出し。商品とカテゴリをバックアップ・移行・棚卸し用に書き出します。 |
-| `price_ending_analysis` | 商品カタログ書き出し。商品とカテゴリをバックアップ・移行・棚卸し用に書き出します。 |
-| `shipping_by_subtotal_band` | 商品カタログ書き出し。商品とカテゴリをバックアップ・移行・棚卸し用に書き出します。 |
-| `inventory_by_visibility` | 商品カタログ書き出し。商品とカテゴリをバックアップ・移行・棚卸し用に書き出します。 |
-| `variation_stock_distribution` | 商品カタログ書き出し。商品とカテゴリをバックアップ・移行・棚卸し用に書き出します。 |
-| `title_keyword_frequency` | 商品カタログ書き出し。商品とカテゴリをバックアップ・移行・棚卸し用に書き出します。 |
+| `item_data_quality` | 商品データ品質点検。商品名・価格・説明・画像の欠落と公開中在庫切れを点検します。 |
+| `inventory_valuation` | 在庫評価額。在庫数×販売価格の評価額と上位商品を返します（原価ではありません）。 |
+| `duplicate_items` | 重複商品検出。商品名の表記ゆれを正規化して重複候補を検出します。 |
+| `price_distribution` | 価格分布。価格の中央値・四分位・価格帯ヒストグラムを返します。 |
+| `variation_imbalance` | 種類在庫偏り分析。種類ごとの在庫切れと偏りを分析します。 |
+| `stock_concentration` | 在庫評価集中度。在庫評価額の上位集中度を返します（販売価格ベース）。 |
+| `description_length_distribution` | 説明文長さ分布。商品説明文の文字数分布と短い商品を返します。 |
+| `order_value_distribution` | 注文金額分布。注文金額の中央値・四分位・金額帯を返します（キャンセル除外）。 |
+| `shipping_fee_analysis` | 送料分析。送料無料率・平均送料・売上に対する送料比率を返します（キャンセル除外）。 |
+| `order_item_count_distribution` | 注文点数分布。1注文あたり点数の分布とまとめ買い率を返します（キャンセル除外）。 |
+| `order_status_breakdown` | 注文ステータス内訳。注文ステータス別の件数と構成比を返します。 |
+| `cancellation_analysis` | キャンセル分析。キャンセル率とキャンセル金額を返します。 |
+| `item_visibility_summary` | 公開状態サマリー。公開・非公開の件数と在庫との不整合を返します。 |
+| `image_coverage` | 画像カバレッジ。画像なし商品と平均画像数を返します。 |
+| `title_length_distribution` | 商品名長さ分布。商品名の文字数分布と短い商品名を返します。 |
+| `variation_coverage` | 種類カバレッジ。種類を持つ商品の割合と平均種類数を返します。 |
+| `stock_level_distribution` | 在庫水準分布。商品ごとの在庫数を水準別に集計します。 |
+| `price_ending_analysis` | 価格末尾分析。価格の下2桁（00・99等）の分布を返します。 |
+| `shipping_by_subtotal_band` | 小計帯別送料分析。商品小計の金額帯ごとに送料無料率と平均送料を返します（キャンセル除外）。 |
+| `inventory_by_visibility` | 公開状態別在庫評価。公開・非公開別に在庫数と販売価格ベース評価額を返します。 |
+| `variation_stock_distribution` | 種類単位在庫分布。種類（バリエーション）単位の在庫水準と売り切れ率を返します。 |
+| `title_keyword_frequency` | 商品名キーワード頻度。商品名に含まれる語の頻度上位を返します。 |
 | `reorder_suggestions` | 発注候補（販売速度から推定）。直近の販売速度と現在庫から、欠品が近い商品と発注候補数を推定します。 |
 | `slow_moving_items` | 滞留在庫（期間内販売なし）。指定期間に販売が確認できなかった在庫商品を在庫評価額順に返します。 |
 | `item_health_check` | 商品ページ健康診断。商品名・価格・説明文・商品コード・画像・公開中在庫0を点検し、直すべき商品をスコア順に返します。 |
@@ -99,12 +99,12 @@ v0.0.31 時点の全138ツールです。READMEには代表的なものだけを
 | `uncategorized_items` | カテゴリ未設定商品。カテゴリが付いていない商品を公開中優先で返します。 |
 | `price_outliers` | 価格の桁ミス疑い検出。価格中央値から大きく外れた商品を返します（桁ミスの疑い）。 |
 | `variation_stock_gaps` | 種類在庫の不整合検出。商品在庫と種類在庫合計の不一致、公開中の種類在庫0を返します。 |
-| `sold_out_visible_items` | 空カテゴリ検出。取得範囲の商品に付いていないカテゴリを返します。 |
-| `zero_price_items` | 空カテゴリ検出。取得範囲の商品に付いていないカテゴリを返します。 |
-| `variation_price_spread` | 空カテゴリ検出。取得範囲の商品に付いていないカテゴリを返します。 |
-| `hidden_with_stock` | 空カテゴリ検出。取得範囲の商品に付いていないカテゴリを返します。 |
+| `sold_out_visible_items` | 公開中・在庫0商品。公開中なのに在庫0の商品を返します。 |
+| `zero_price_items` | 価格0商品。価格0以下の商品を公開中優先で返します。 |
+| `variation_price_spread` | 種類間価格差。種類間で価格差が大きい商品を返します。 |
+| `hidden_with_stock` | 非公開・在庫あり商品。在庫があるのに非公開の商品を在庫評価額順に返します。 |
 | `empty_categories` | 空カテゴリ検出。取得範囲の商品に付いていないカテゴリを返します。 |
-| `launch_readiness_checklist` | 発送完了見込み予測。未発送量と1日の発送能力から完了見込み日を予測します。 |
+| `launch_readiness_checklist` | 発売準備チェック。非公開商品の不足項目と準備率を返します。 |
 
 ## 計画・試算（実行はしない）（19件）
 
@@ -120,12 +120,12 @@ v0.0.31 時点の全138ツールです。READMEには代表的なものだけを
 | `markdown_clearance_plan` | 段階値下げ計画案。滞留在庫へ段階値下げスケジュール案を作ります。 |
 | `campaign_roi_plan` | キャンペーン損益分岐。キャンペーン費用と粗利率前提から必要追加注文数と必要売上増率を逆算します。 |
 | `free_shipping_threshold_plan` | 送料無料ライン候補。注文小計分布から送料無料ライン候補とライン直下注文の割合を返します。 |
-| `assortment_gap_plan` | 在庫回転・余剰在庫額。回転日数と目標回転日数に対する余剰在庫額を返します。 |
+| `assortment_gap_plan` | 品揃え空白（価格帯×カテゴリ）。カテゴリごとの空き価格帯を返します。 |
 | `inventory_turnover_plan` | 在庫回転・余剰在庫額。回転日数と目標回転日数に対する余剰在庫額を返します。 |
 | `cohort_retention_plan` | コホート別リピート率。初回購入月コホートごとのリピート率をハッシュIDのみで集計します。 |
 | `work_queue_plan` | 優先作業キュー。未発送・在庫僅少・在庫0公開・発売準備・画像欠落を優先順位付き作業キューに統合します。 |
 | `demand_forecast_plan` | 商品別需要予測。販売速度の推移から向こうの需要と不足数を予測します。 |
-| `price_ladder_plan` | 顧客LTV目安。ハッシュID単位の累計購入額分布と上位集中度を返します。 |
+| `price_ladder_plan` | 価格階段設計。既存価格分布から入門・主力・上位の価格階段案を返します。 |
 | `customer_ltv_plan` | 顧客LTV目安。ハッシュID単位の累計購入額分布と上位集中度を返します。 |
 | `seasonal_item_plan` | 商品別季節性。商品別の月別販売からピーク月と集中度を返します。 |
 | `revenue_concentration_plan` | 売上集中度・上位依存。商品別売上の上位集中度を返します。 |
@@ -172,25 +172,25 @@ v0.0.31 時点の全138ツールです。READMEには代表的なものだけを
 | `suggest_item_copy` | 商品説明・タイトル補助。商品名と特徴から、SEOタイトル候補・説明文下書き・チェックリストをローカル生成します。 |
 | `suggest_price` | 価格提案。原価・送料・手数料率・目標利益率から損益分岐と価格候補をローカル計算します。 |
 | `draft_sns_post` | SNS告知文案の材料作成。商品情報からSNS告知の見出し候補・本文案（標準／短文）・ハッシュタグ候補・注意書きをローカル生成します。 |
-| `item_copy_fix_preview` | 運営カレンダー案。過去注文の曜日パターンから向こう7日の期待注文数・売上と重点作業案を返します。 |
+| `item_copy_fix_preview` | 商品文整形プレビュー。商品名・説明の空白整形と誇大表現除去案をプレビューします。 |
 
 ## 危険操作（既定無効）（12件）
 
 | ツール | できること |
 |---|---|
-| `delete_item` | 商品削除。商品を削除します。 |
-| `delete_category` | カテゴリ削除。カテゴリを削除します。 |
-| `delete_variation` | 種類削除。商品の種類（色・サイズ等）を削除します。 |
-| `delete_item_image` | 商品画像削除。商品画像を削除します。 |
-| `remove_item_from_category` | カテゴリから商品を外す。カテゴリから商品を外します。 |
-| `set_item_visibility` | 商品の公開・非公開切替。商品の公開状態を切り替えます。 |
-| `dispatch_order` | 注文発送。注文明細を発送済みにします。 |
-| `cancel_order` | 注文キャンセル。注文明細をキャンセルします。 |
-| `update_order_amounts` | 注文内容（明細・金額）更新。注文の明細・送料・金額調整を全置換で更新します。 |
-| `update_order_customer_email` | 注文メールアドレス更新。注文の購入者メールアドレスを変更します。 |
-| `update_order_shipping_address` | 注文配送先更新。注文の配送先（氏名・住所・電話）を変更します。 |
-| `update_order_delivery_datetime` | 配送希望日時更新。注文の配送希望日・時間帯を変更します。 |
+| `delete_item` | 商品削除。【危険】削除系。 |
+| `delete_category` | カテゴリ削除。【危険】削除系。 |
+| `delete_variation` | 種類削除。【危険】削除系。 |
+| `delete_item_image` | 商品画像削除。【危険】削除系。 |
+| `remove_item_from_category` | カテゴリから商品を外す。【危険】削除系。 |
+| `set_item_visibility` | 商品の公開・非公開切替。【危険】公開切替。 |
+| `dispatch_order` | 注文発送。【危険】キャンセル・発送。 |
+| `cancel_order` | 注文キャンセル。【危険】キャンセル・発送。 |
+| `update_order_amounts` | 注文内容（明細・金額）更新。【危険】個人情報更新。 |
+| `update_order_customer_email` | 注文メールアドレス更新。【危険】個人情報更新。 |
+| `update_order_shipping_address` | 注文配送先更新。【危険】個人情報更新。 |
+| `update_order_delivery_datetime` | 配送希望日時更新。【危険】個人情報更新。 |
 
-## Prompts（8件）とResources（4件）
+## Prompts（8件）とResources（3件＋テンプレート1件）
 
-よく使う頼み方の雛形（Prompts）8件と、ショップ状態の読み取り専用スナップショット（Resources）4件も登録されます。
+よく使う頼み方の雛形（Prompts）8件と、ショップ状態の読み取り専用スナップショット（Resources）3件と商品別テンプレート1件も登録されます。

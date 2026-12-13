@@ -8,7 +8,7 @@
  * 終了コード: 0=差分なし / 1=差分あり / 2=取得・解析失敗（判定できていない）
  *
  * 検出できるのはメソッド/パスの増減のみ。パラメータ・レスポンス項目・
- * スコープの変更は検出できない（運用は docs/api-spec-tracking.md）。
+ * スコープの変更は検出できない。
  */
 
 // 実装済みエンドポイント一覧（正: docs/api-coverage.md、v0.0.6で37件中37件）
@@ -113,7 +113,7 @@ async function main() {
     console.log(`\n実装済み一覧にのみ存在（公式からの削除・パス変更の候補）: ${removed.length}件`);
     for (const e of removed) console.log(`  - ${e}`);
   }
-  console.log("\n対応手順は docs/api-spec-tracking.md を参照してください。");
+  console.log("\n公式リファレンスの変更内容を確認し、実装と docs/api-coverage.md を更新してください。");
   process.exit(1);
 }
 

@@ -13,7 +13,7 @@ export function normalizeOrder(o:any):any{
     shipping_fee:o.shipping_fee??o.amounts?.shipping_fee,
     item_count:o.item_count??(items?active.reduce((s:number,i:any)=>s+Number(i.quantity??1),0):undefined),
     ...(items?{items}:{}),
-    dispatched:o.dispatched??Boolean(o.delivery?.dispatched_at||o.dispatched_at||o.status==="dispatched"),
+    dispatched:Boolean(o.delivery?.dispatched_at||o.dispatched_at||o.status==="dispatched"||o.dispatched), // #327 矛盾時は発送済み側へ調停
     dispatched_at:o.dispatched_at??o.delivery?.dispatched_at??null,
     ...(hash?{customer_id_hash:hash}:{})};
 }

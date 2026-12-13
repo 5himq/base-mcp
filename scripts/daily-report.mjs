@@ -6,19 +6,23 @@
  * 個人情報は出力・通知しません。トークンの値は表示しません。
  */
 const token = process.env.BASE_ACCESS_TOKEN;
-const dryRun = process.argv.includes("--dry-run");
-const daysIdx = process.argv.indexOf("--days");
-const days = daysIdx >= 0 ? Math.max(1, Math.min(365, Number(process.argv[daysIdx + 1]) || 7)) : 7;
+const args=process.argv.slice(2);
+if(args.includes("--help")||args.includes("-h")){console.log("使い方: node scripts/daily-report.mjs [--dry-run] [--days 7]");process.exit(0);}
+let days=7,dryRun=false;
+for(let i=0;i<args.length;i++){const a=args[i];
+ if(a==="--dry-run")dryRun=true;
+ else if(a==="--days"||a.startsWith("--days=")){const v=a==="--days"?args[++i]:a.slice(7); if(!/^\d+$/.test(v??"")||Number(v)<1||Number(v)>365){console.error("--days は1〜365の整数で指定してください。");process.exit(1);} days=Number(v);}
+ else{console.error(`未知の引数です: ${a}`);process.exit(1);}}
 if (!token && !dryRun) {
   console.error("BASE_ACCESS_TOKEN が未設定です。");
   process.exit(1);
 }
 const to = new Date();
 const from = new Date(to.getTime() - (days - 1) * 86400000);
-const fmt = (d) => d.toISOString().slice(0, 10);
+const fmt = (d) => new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Tokyo"}).format(d); // JST
 
 async function api(path, body) {
-  const res = await fetch(`https://apiv2.thebase.com${path}`, {
+  const res = await fetch(`https://apiv2.thebase.com${path}`, { signal: AbortSignal.timeout(15000),
     method: body ? "POST" : "GET",
     headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
@@ -34,16 +38,16 @@ if (dryRun && !token) {
   const data = await api("/api/orders/search", { ordered_from_date: fmt(from), ordered_to_date: fmt(to), limit: 200, page: 1, sort: "ordered_desc" });
   const orders = (data.orders ?? []).filter((o) => o.status !== "cancelled");
   const sales = orders.reduce((a, o) => a + (o.amounts?.total ?? 0), 0);
-  const undispatched = orders.filter((o) => o.status === "ordered" && !o.delivery?.dispatched_at).length;
+  const undispatched = orders.filter((o) => ["ordered","unpaid","unshippable","shipping"].includes(o.status) && !o.delivery?.dispatched_at).length;
   const items = await api("/api/items?limit=100&offset=0");
   const low = (Array.isArray(items) ? items : []).filter((i) => (i.stock ?? 0) <= 5).length;
-  text = `売上レポート（直近${days}日）: ${sales.toLocaleString("ja-JP")}円 / ${orders.length}件\n未発送: ${undispatched}件 / 在庫僅少（先頭100商品）: ${low}件`;
+  text = `売上レポート（直近${days}日）: ${sales.toLocaleString("ja-JP")}円 / ${orders.length}件${data.pagination?.has_next ? "（途中集計：200件上限）" : ""}\n未発送: ${undispatched}件 / 在庫僅少（先頭100商品）: ${low}件`;
 }
 console.log(text);
 const webhook = process.env.BASE_MCP_WEBHOOK_URL;
 if (webhook && !dryRun) {
-  const isDiscord = webhook.includes("discord");
-  const res = await fetch(webhook, {
+  const isDiscord = ["discord.com","discordapp.com"].includes(new URL(webhook).hostname);
+  const res = await fetch(webhook, { signal: AbortSignal.timeout(10000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(isDiscord ? { content: text } : { text }),

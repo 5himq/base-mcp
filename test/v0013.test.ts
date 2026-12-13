@@ -5,7 +5,7 @@ describe("v0.13 insights",()=>{
  it("quality",()=>{const r=itemDataQuality(items);expect(r.items_with_problems).toBe(2);expect(r.by_problem.image_missing).toBe(2);});
  it("valuation",()=>{expect(inventoryValuation(items).total_value_yen).toBe(3000);});
  it("dup",()=>{expect(duplicateItems(items).duplicate_groups).toBe(1);});
- it("price",()=>{expect(priceDistribution(items).median).toBe(2000);});
+ it("price",()=>{expect(priceDistribution(items).median).toBe(1500);});
  it("aging",()=>{const r=fulfillmentAging([{unique_key:"a",status:"ordered",ordered_at:"2026-12-01T00:00:00Z"}],new Date("2026-12-13T00:00:00Z"));expect(r.buckets["8d+"]).toBe(1);});
  it("search",()=>{expect(searchItemsLocal(items,"帽子").hits).toBe(2);});
 });

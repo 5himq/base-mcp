@@ -1,4 +1,32 @@
+## 0.0.40 (2026-12-13)
+- 候補384〜401: 通知プロファイル確認・モック実送信防止、キャンセル済み書き込み防止、Webhook受信のブラウザ注入防止、並び替えTOCTOU再照合、監査残留ロック回収、書き込み予算返却、API応答サイズ上限、コホート同月リピート、ID/名前衝突、存在しない種類の割当、四分位順位、季節見込み鮮度、種類在庫統一、明細等間隔抽出と商品上限開示、print-config貼り付け先、.mcpb手順・除外、開発Node要件・定期レポートbin。新規ツールなし、138ツール維持
+
+## 0.0.39 (2026-12-13)
+- 内部資料（事業設計・未公開下書き・改善候補記録等）を公開リポジトリから分離し、docs/ は利用者向けのみに整理。check-docsに未掲載docs検出を追加
+- 候補373〜383: defaultプロファイル解決失敗fail-closed、PII正規化、通知confirm_profile、監査追記失敗時の成功維持、結果上限、親/種類在庫二重割当、休眠基準日、季節部分月、Windows/Codex設定、manifest readonly・CI検査、明細キャンセル枠。
+
 # Changelog
+
+## 0.0.38 (2026-12-13)
+- 候補361〜372: 季節見込みの過去期間0埋め、発送チェックリスト古い順、価格階段の逆転段、カタログ目録ハッシュ全体化、多店舗合計の部分集計明示、同名別商品の滞留誤認、マスキング接尾辞・隠し文字キー・050番号、監査アンカー削除検知と洗浄防止、Webhook SlackメンションとURL厳密化、出力ガード深さ上限とResources結果上限、SIGTERM登録復活、プロファイル外Prompt非登録と通知annotations統一。新規ツールなし、138ツール維持
+
+## 0.0.37 (2026-12-13)
+- 候補351〜360: defaultプロファイル表示と実対象の一致、空白トークン混線防止、書き込みスナップショット実取得、予算返却の先頭一致化、picking_list古い順・未発送定義統一、count総数化、cohort不正日付、季節見込みの空白月0埋め、空クエリ・カテゴリ売上、--verify-audit未存在fail-closed。新規ツールなし、138ツール維持
+
+## 0.0.36 (2026-12-13)
+- 候補341〜350: 未発送定義統一、種類別在庫割当、数量0・キャンセル明細除外、notify_daily_sales既定7日、危険操作現在状態noCache、stdin EOF応答flush待ち。
+
+## 0.0.35 (2026-12-13)
+- 候補331〜340: Webhook受信の切断時終了、doctor誤判定と終了コード、self-test実検査、プロンプトのreadonly整合、単発モード併用拒否、daily-reportのCLI・未発送定義・Webhook判定、発送SLAの配送希望日誤用是正、文書版数是正。新規ツールなし、138ツール維持
+
+## 0.0.34 (2026-12-13)
+- 候補319〜330: 書き込み予算の予約方式化（並行突破・内部値のAPI混入・ブロック時消費を是正）、adjust_stock再照合のキャッシュバイパス、shop_memoスナップショットの本文非返却、監査ログへのプロファイル記録、update_order_amountsの上限・参照整合・最終合計目安、プロファイル定義エラーでの値非表示、運営カレンダー曜日出現回数と需要予測分割の是正、未発送定義の調停、ピッキング合計の種類別化、CLI単発モード排他、doctor診断拡充とREADME正確化。新規ツールなし、138ツール維持
+
+## 0.0.33 (2026-12-13)
+- 候補309〜318: 注文系危険操作の実行直前再照合（TOCTOU）と前提statusブロック、書き込み予算の件数換算漏れ（CSV・content_types・order_line_ids）とdry-run/ブロック時の予算非消費、監査ログの多重プロセス排他・末尾アンカー・破損時fail-closed・intent/unknown区分、配送先文字列上限と配送時刻範囲検証、引数説明の補完、npm説明文・キーワード、検証限界の明記、docs案内とRelease文テンプレート。新規ツールなし、138ツール維持
+
+## 0.0.32 (2026-12-13)
+- 候補299〜304: bundle lift母集団統一、fulfillment_aging発送済み除外、picking_listキャンセル・数量0明細除外、inventory_turnover合計を全件化、中央値定義の横展開統一、マスキング深いネスト対策。新規ツールなし、138ツール維持
 
 ## 0.0.31 (2026-12-13)
 - 候補289〜298: --mask-piiを通常マスキングと合成し弱い経路を解消、Webhook /events認証・Host検証・空secret拒否、boolean環境変数の不正値をfail-closed化しdoctor診断を拡充、実形状フィールド（categories/subtotal/item_count/キャンセル明細）是正、CSV数式対策の共通化と負数保持、CSV物理行番号と閉じ引用符後ゴミのエラー化、中央値・コホート・曜日分母・リフト値の定義統一、check-docs強化と文書矛盾是正、npm同梱物の自己完結化、明細取得対象の是正（発注候補・滞留在庫・梱包・在庫割当）。新規ツールなし、138ツール維持
@@ -48,7 +76,7 @@
 
 ## 0.0.17 (2026-12-13)
 - 候補141〜148実装（分析の水増しではなく実用・安全・導入）：`--doctor`（設定診断・環境変数タイプミス検出・トークン非表示）、`--print-config`（クライアント別読み取り専用設定JSON）、`export_catalog`（JSON/CSV書き出し・数式インジェクション対策）、`clone_item_draft`（非公開複製・在庫既定0・商品コード非複製）、`adjust_stock`（expected_stock照合・競合/マイナス防止）、`validate_item_csv`（登録前CSV検証）、`BASE_MCP_PROTECTED_ITEM_IDS`（保護商品）、`BASE_MCP_MAX_WRITES_PER_SESSION`（書き込み上限）、`clear_cache`、`--verify-audit`（計93ツール）
-- 候補149〜152は秘密情報・副作用・供給網リスクで見送り（docs/limit-loop.md）
+- 候補149〜152は秘密情報・副作用・供給網リスクで見送り
 
 ## 0.0.16 (2026-12-13)
 - 候補131〜136実装：stock_level_distribution/price_ending_analysis/shipping_by_subtotal_band/inventory_by_visibility/variation_stock_distribution/title_keyword_frequency（計88ツール）。候補137〜140は公式API不在・個人情報面で見送り。
@@ -63,7 +91,7 @@
 - 候補101〜106実装：item_data_quality/inventory_valuation/duplicate_items/price_distribution/fulfillment_aging/search_items_local（計70ツール）
 
 ## 0.0.12 (2026-12-13)
-- 安全性・信頼性の改善候補82〜100を番号順に実装（docs/limit-loop.md）
+- 安全性・信頼性の改善候補82〜100を番号順に実装
 - プロファイル競合防止：呼び出し開始時にclient/profileを固定し、危険操作は実行直前に再照合して切替があれば中止
 - 非冪等書き込みの自動再試行を禁止（再試行はGETと注文検索のみ、書き込み失敗は結果不明を明示）。API/Webhook送信タイムアウト、Retry-After上限60秒＋HTTP-date対応、非JSON応答のエラー化
 - shop_overviewの注文取得をPOST /api/orders/searchへ修正し失敗を握り潰さない（取得上限を注記）。Resources/get_shopへマスキング・インジェクション防御を適用し、get_shopのメールは既定非表示
@@ -80,31 +108,28 @@
 
 ## 0.0.10 (2026-12-13)
 - 判定10の新規候補58〜70を処理（限界連続回数はリセット）：間接プロンプトインジェクション防御層（#60、全出力走査・隠し文字除去・命令文言検知と警告付与）と監査ログのハッシュチェーン化（#60、改竄検知検証付き）、時間駆動スケジュール自律実行 `--scheduler`（#61、ローカル実装・読み取りと集計のみ・書き込みと危険操作は設定時点で拒否）
-- B2B導入支援パッケージ設計 docs/b2b-package.md（#58、販売開始なし）、法人調達対応パック docs/enterprise-procurement.md（#59）、賠償責任保険とBCP条件整理 docs/insurance-bcp.md（#62、加入なし）、OEM・代理店モデル設計 docs/oem-reseller.md（#63）
-- #64〜#70は理由を記録して見送り（docs/limit-loop.md）。計61ツール＋Prompts8件＋Resources4件、テスト107件。npm未公開
+- #64〜#70は理由を記録して見送り。計61ツール＋Prompts8件＋Resources4件、テスト107件。npm未公開
 
 ## 0.0.9 (2026-12-13)
 - 判定7の新規候補53〜57を実装：業務別ツールプロファイル分割 `--profile=catalog|orders|analytics|marketing|readonly` とRead-Only安全モード `--readonly`（#53、プロファイル外・書き込み系は登録自体しない）、PII自動マスキング `--mask-pii`（#54、全出力対象・UNMASKより優先）、Webhook受信基盤 `--webhook-receiver`（#56、127.0.0.1のみ・重複排除・状態キャッシュ・任意HMAC署名。公式Webhook仕様は未確認と明記）
-- BASE Apps正式掲載は公式ヘルプで「申請や公募を行っていない」を確認し、要件調査・申請準備・再開条件を docs/base-apps-listing.md に整理（#55、申請提出なし）
-- マネージドRemote MCPフリーミアム課金／有償導入支援の事業モデル・価格案・導線案を docs/managed-remote-pricing.md に設計（#57、課金開始・対外提示なし）
 - 計61ツール＋Prompts8件＋Resources4件、テスト99件
 
 ## 0.0.8 (2026-12-13)
 - 判定6の新規候補47〜52を実装：Resources 4件＋危険操作のElicitation確認（#47、非対応クライアントは従来確認で後方互換）、書き込み前スナップショット＆undo手順（#48、戻せない操作はundo不可と明記）、--mockモードと.mcpb用manifest（#49、実パックは未検証）、マルチショッププロファイル切替 `list_shop_profiles`／`switch_shop_profile` と書き込み時のconfirm_profile必須（#50）
-- Remote MCP＋公式化の設計と切り分け docs/remote-mcp-design.md（#51、設計のみ）、マルチMCP連携レシピ集 docs/recipes.md（#52、会計・法務・通知×各2件）
+- マルチMCP連携レシピ集 docs/recipes.md（#52、会計・法務・通知×各2件）
 - 計61ツール＋Prompts8件＋Resources4件、テスト86件
 
 ## 0.0.7 (2026-12-13)
 - 限界ループ候補46件を番号順に実装：セットアップ診断 `setup_diagnosis`＋対話式案内 docs/setup-guide.md（#1）、休眠顧客抽出 `dormant_customers`（#18）、告知文案材料 `draft_sns_post`（#34、投稿はしない）、画像一括 `bulk_add_item_images`（#35、ファイル送信は利用者側）
-- 検証ショップで読み取り系8件を実測し docs/verification-log.md を追加（#10、書き込み・危険操作は未実行）
-- 記事下書き9本の事実更新（Hydrogen添削待ち・未公開、#21・#23）、活用事例を検証ショップ実測ベースへ更新（#24）、掲載候補リスト docs/backlink-candidates.md（#25、外部投稿なし）、API仕様差分検知 scripts/check-api-spec.mjs（#36、公式37件と差分なしを確認）
+- 検証ショップで読み取り系8件を実測（#10、書き込み・危険操作は未実行）
+- API仕様差分検知 scripts/check-api-spec.mjs（#36、公式37件と差分なしを確認）
 - 計59ツール＋Prompts8件、テスト73件。npm公開（#3）はアカウント登録の本人ブラウザ経路待ち、公式レジストリ（#45）・下流掲載（#46）はnpm公開後、YouTube・X（#44）は見送り
 
 ## 0.0.6 (2026-12-13)
 - 残り12エンドポイントを危険操作として実装し、公式全37件中37件に到達（計54ツール＋Prompts8件、テスト58件）
 - 危険操作は既定で全て無効。実行にはグループ別フラグ（削除／公開切替／キャンセル・発送／個人情報更新）＋`BASE_MCP_ENABLE_WRITE=1`＋`confirm: true`＋`confirm_target_id` への対象IDの正確な再入力が必須。省略時は現在状態と差分・影響のプレビューだけ返す
 - 注文系の入出力は常にマスキングし、監査ログ（時刻・ツール・グループ・対象ID・結果のみ）にも個人情報・伝票番号・コメントを残さない。204応答では再送せず状態確認を案内
-- 設計書 `docs/design-dangerous-ops.md` と、限界ループ候補46件の一覧 `docs/limit-loop.md` を追加
+- 設計書 `docs/design-dangerous-ops.md` を追加
 
 ## 0.0.5 (2026-12-13)
 - 名前を `base-mcp-jp` に全部統一（リポジトリ・Pages・npm・レジストリ名）、SEO参照を新URLへ更新
@@ -125,14 +150,13 @@
 - `suggest_item_copy`（商品説明・SEOタイトル補助）・`suggest_price`（価格提案）を追加
 - `customer_insights`（リピーター分析、ハッシュ化IDのみ）を追加
 - MCP Promptsに `undispatched_check` / `pricing_help` / `copy_help` を追加（計6件）
-- SEO記事下書きと比較ページを docs/articles/ に追加
 
 ## 0.0.2 (2026-12-12)
 - `shop_insights`（分析・改善提案）を追加
 - `create_item_draft`（非公開固定・二段階確認）を追加
 - `compact` 軽量出力（トークン節約）とJSON出力の圧縮
 - MCP Promptsに `shop_improvement` を追加
-- npm / MCPレジストリ公開準備（server.json、mcpName、公開チェックリスト）
+- npm / MCPレジストリ公開準備（server.json、mcpName）
 - Pages canonicalを `https://5himq.github.io/base-mcp-jp/` へ更新
 
 ## 0.0.1 (2026-12-12)

@@ -20,13 +20,13 @@ export function campaignRoiPlan(orders:any[],costYen:number,marginPercent=30){
 /** 216: 注文小計分布から送料無料ライン候補と、ライン直下注文の割合を出す。 */
 export function freeShippingThresholdPlan(orders:any[]){
   const totals=validOrders(orders).map((o:any)=>num(o.subtotal??o.total??o.total_price)).filter(t=>t>0).sort((a,b)=>a-b);
-  const pct=(p:number)=>totals.length?totals[Math.min(totals.length-1,Math.floor(totals.length*p))]:0;
+  const pct=(p:number)=>totals.length?totals[Math.max(0,Math.ceil(totals.length*p)-1)]:0;
   const candidates=[0.5,0.7,0.85].map(p=>{const th=Math.max(500,Math.round(pct(p)/500)*500);
     const below=totals.filter(t=>t<th&&t>=th*0.8).length;
     return {threshold_yen:th,orders_at_or_above:totals.filter(t=>t>=th).length,
       orders_just_below_within_20pct:below,just_below_percent:totals.length?round2(below/totals.length*100):0};});
   const seen=new Set<number>();
-  return {orders:totals.length,median_yen:pct(0.5),candidates:candidates.filter(c=>!seen.has(c.threshold_yen)&&seen.add(c.threshold_yen)),
+  return {orders:totals.length,median_yen:totals.length? (totals.length%2?totals[(totals.length-1)/2]:(totals[totals.length/2-1]+totals[totals.length/2])/2):0,candidates:candidates.filter(c=>!seen.has(c.threshold_yen)&&seen.add(c.threshold_yen)),
     note:"小計分布からの候補です。送料設定の変更は行いません。送料負担増は人間が試算してください。"};
 }
 
@@ -57,8 +57,8 @@ export function inventoryTurnoverPlan(items:any[],orders:any[],days=90,targetDay
     const excessUnits=daily>0?Math.max(0,Math.round(num(i.stock)-daily*targetDays)):num(i.stock);
     return {item_id:i.id,name:name(i),stock:num(i.stock),sold_quantity:q,turnover_days:turnoverDays,
       excess_units_over_target:excessUnits,excess_value_yen:excessUnits*num(i.price)};})
-    .filter(r=>r.excess_value_yen>0).sort((a,b)=>b.excess_value_yen-a.excess_value_yen).slice(0,30);
-  return {target_days:targetDays,count:rows.length,total_excess_value_yen:rows.reduce((s,r)=>s+r.excess_value_yen,0),items:rows,
+    .filter(r=>r.excess_value_yen>0).sort((a,b)=>b.excess_value_yen-a.excess_value_yen); const totalCount=rows.length; const totalExcess=rows.reduce((s,r)=>s+r.excess_value_yen,0); const shown=rows.slice(0,30); // #302
+  return {target_days:targetDays,count:totalCount,total_excess_value_yen:totalExcess,shown:shown.length,items:shown,
     note:"販売実績からの推定です。在庫の自動削減・処分は行いません。季節商品は人間が除外してください。"};
 }
 
@@ -67,12 +67,13 @@ export function cohortRetentionPlan(orders:any[]){
   const byCustomer=new Map<string,string[]>();
   for(const o of validOrders(orders)){
     const cid=String(o.customer_id_hash??o.customer_hash??""); if(!cid)continue;
-    const _dt=new Date(String(o.ordered_at??o.created_at??"")); const d=isNaN(_dt.getTime())?"":new Date(_dt.getTime()+9*3600000).toISOString().slice(0,7); // #267 JST月 if(!/^\d{4}-\d{2}$/.test(d))continue;
+    const _dt=new Date(String(o.ordered_at??o.created_at??"")); const d=isNaN(_dt.getTime())?"":new Date(_dt.getTime()+9*3600000).toISOString().slice(0,7);
+    if(!/^\d{4}-\d{2}$/.test(d))continue; // #357
     const arr=byCustomer.get(cid)??[]; arr.push(d); byCustomer.set(cid,arr);}
   const cohorts=new Map<string,{customers:number,repeaters:number}>();
   for(const months of byCustomer.values()){months.sort();const first=months[0];
     const c=cohorts.get(first)??{customers:0,repeaters:0}; c.customers++;
-    if(months.some(m=>m>first))c.repeaters++; cohorts.set(first,c);}
+    if(months.length>=2)c.repeaters++; cohorts.set(first,c);} // #392
   const rows=[...cohorts.entries()].sort().map(([month,c])=>({cohort_month:month,...c,
     repeat_rate_percent:c.customers?round2(c.repeaters/c.customers*100):0}));
   return {cohorts:rows,note:"ハッシュ化IDのみで集計し個人は特定しません。直近コホートは観測期間が短く低く出ます。自動送信は行いません。"};

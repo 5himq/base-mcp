@@ -23,7 +23,7 @@ export function titleLengthDistribution(items:ItemFull[]){
  const ls=items.map(i=>(i.name??"").trim().length); const by={"0":0,"1-9":0,"10-29":0,"30-59":0,"60+":0};
  for(const l of ls)by[l===0?"0":l<10?"1-9":l<30?"10-29":l<60?"30-59":"60+"]++;
  const s=[...ls].sort((a,b)=>a-b);
- return{scanned:items.length,median_chars:s.length?s[Math.floor(s.length/2)]:0,mean_chars:ls.length?Math.round(ls.reduce((a,b)=>a+b,0)/ls.length):0,by_length:by,short_titles:items.filter(i=>(i.name??"").trim().length<10).slice(0,50).map(i=>({item_id:i.id,item_name:i.name??null,chars:(i.name??"").trim().length}))};
+ return{scanned:items.length,median_chars:s.length?(s.length%2?s[Math.floor(s.length/2)]:(s[s.length/2-1]+s[s.length/2])/2):0,mean_chars:ls.length?Math.round(ls.reduce((a,b)=>a+b,0)/ls.length):0,by_length:by,short_titles:items.filter(i=>(i.name??"").trim().length<10).slice(0,50).map(i=>({item_id:i.id,item_name:i.name??null,chars:(i.name??"").trim().length}))};
 }
 export function variationCoverage(items:ItemFull[]){
  const withV=items.filter(i=>(i.variations?.length??0)>0);

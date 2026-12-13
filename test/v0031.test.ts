@@ -53,9 +53,9 @@ describe("v0.0.31 候補289〜298",()=>{
  it("295 統計定義",()=>{
    expect(customerLtvPlan([{customer_id_hash:"a",total:100},{customer_id_hash:"b",total:10000}]).median_ltv_yen).toBe(5050);
    const cohort=cohortRetentionPlan([{customer_id_hash:"a",ordered_at:"2026-01-01T00:00:00+09:00"},{customer_id_hash:"a",ordered_at:"2026-01-20T00:00:00+09:00"}]);
-   expect(cohort.cohorts[0].repeaters).toBe(0);
+   expect(cohort.cohorts[0].repeaters).toBe(1); // #392 同月内再購入もリピート
    const orders=Array.from({length:90},(_,i)=>({ordered_at:new Date(Date.UTC(2026,0,1+i)).toISOString(),total:100}));
-   const cal=operationsCalendarPlan(orders,"2026-04-01",90);
+   const cal=operationsCalendarPlan(orders,"2026-03-31",90);
    expect(new Set(cal.days.map((d:any)=>d.expected_orders)).size).toBe(1);
  });
 });

@@ -1,0 +1,5 @@
+test/
+docs/
+src/
+*.tgz
+node_modules/.package-lock.json

@@ -126,9 +126,11 @@ export function startWebhookReceiver(options: WebhookReceiverOptions = {}): Prom
       }
       return sendJson(res, 200, { events: cache.list(url.searchParams.get("type") ?? undefined) });
     }
+    if (req.headers.origin) return sendJson(res, 403, { error: "forbidden origin" }); // #386 ブラウザ単純POST注入防止
     if (req.method !== "POST" || url.pathname !== "/webhook") {
       return sendJson(res, 404, { error: "not found" });
     }
+    if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return sendJson(res, 415, { error: "content-type must be application/json" }); // #386
     const chunks: Buffer[] = [];
     let size = 0;
     req.on("data", (chunk: Buffer) => {

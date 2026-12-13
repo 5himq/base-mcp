@@ -7,12 +7,12 @@
  * - 監査ログには時刻・ツール名・グループ・対象ID・結果のみを残す
  *   （個人情報・トークン・リクエスト本文は一切含めない）
  * - 監査証跡は不変（#60）: ファイル追記時は連番 seq と前行ハッシュ prev_hash を
- *   含むハッシュチェーンにし、後からの書き換え・削除・並び替えを
+ *   含むハッシュチェーンにし、後からの書き換え・並び替え・末尾切り捨て（アンカー照合）を
  *   verifyAuditChain() で検知できる。追記専用であり、既存行は書き換えない。
  */
 
 import { envFlag } from "./env.js";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, statSync} from "node:fs"; // #368
 import { createHash } from "node:crypto";
 
 export type DangerGroup = "delete" | "publish" | "dispatch_cancel" | "order_personal_update";
@@ -36,7 +36,8 @@ export interface AuditEntry {
   tool: string;
   group: DangerGroup;
   target_id: string;
-  result: "executed" | "executed_no_body" | "failed";
+  result: "executed" | "executed_no_body" | "failed" | "unknown" | "intent";
+  profile?: string; // #322 多店舗で対象店舗を特定する
 }
 
 /** チェーン付き監査行（ファイル保存形式）。 */
@@ -51,7 +52,7 @@ export type AuditLogFn = (entry: AuditEntry) => void;
 const GENESIS_HASH = "0".repeat(64);
 
 function canonical(entry: AuditEntry, seq: number, prevHash: string): string {
-  return [seq, prevHash, entry.ts, entry.tool, entry.group, entry.target_id, entry.result].join("|");
+  return [seq, prevHash, entry.ts, entry.tool, entry.group, entry.target_id, entry.result, entry.profile ?? ""].join("|"); // #322 旧行はprofile空で互換
 }
 
 export function auditHash(entry: AuditEntry, seq: number, prevHash: string): string {
@@ -74,7 +75,7 @@ function readChainTail(path: string): { seq: number; hash: string } {
  * 旧形式（チェーンなし）の行が混ざる場合はその行で不合格とする。
  */
 export function verifyAuditChain(path: string): { ok: boolean; entries: number; error?: string } {
-  if (!existsSync(path)) return { ok: true, entries: 0 };
+  if (!existsSync(path)) return { ok: false, entries: 0, error: "監査ログファイルが存在しません" }; // #360
   const lines = readFileSync(path, "utf8").split("\n").filter((l) => l.trim().length > 0);
   let prevHash = GENESIS_HASH;
   for (let i = 0; i < lines.length; i++) {
@@ -91,7 +92,27 @@ export function verifyAuditChain(path: string): { ok: boolean; entries: number; 
     }
     prevHash = row.hash;
   }
+  // #314: 末尾アンカー（件数+最終ハッシュ）と照合し、末尾切り捨てを検知する。
+  const anchorPath = `${path}.anchor`;
+  if (lines.length===0) return { ok: false, entries: 0, error: "監査ログが空です（未初期化または全削除の疑い）" }; // #368
+  if (!existsSync(anchorPath)) return { ok: false, entries: lines.length, error: "末尾アンカーがありません（末尾削除・アンカー削除の疑い）" }; // #368
+  if (existsSync(anchorPath)) {
+    try {
+      const anchor = JSON.parse(readFileSync(anchorPath, "utf8")) as { entries?: number; hash?: string };
+      if (anchor.entries !== lines.length || anchor.hash !== prevHash) {
+        return { ok: false, entries: lines.length, error: "末尾アンカーと一致しません（末尾削除・差し替えの疑い）" };
+      }
+    } catch {
+      return { ok: false, entries: lines.length, error: "末尾アンカーが読めません" };
+    }
+  }
   return { ok: true, entries: lines.length };
+}
+
+/** 監査ファイルが追記可能な状態か（末尾破損でないか）。#315 fail-closed用。 */
+export function auditFileHealthy(path: string | undefined): boolean {
+  if (!path || !existsSync(path)) return true;
+  try { readChainTail(path); return verifyAuditChain(path).ok; } catch { return false; }
 }
 
 /**
@@ -102,19 +123,32 @@ export function verifyAuditChain(path: string): { ok: boolean; entries: number; 
 export function defaultAuditLog(entry: AuditEntry): void {
   const path = process.env.BASE_MCP_AUDIT_LOG;
   if (path) {
+    // #313: 多重プロセス排他（ロックファイル）。取得できない場合は例外にし、
+    // 呼び出し側でfail-closedにする（stderrへ黙って落とさない）。
+    const lockPath = `${path}.lock`;
+    let fd: number | undefined;
+    const deadline = Date.now() + 5000;
+    while (fd === undefined) {
+      try { fd = openSync(lockPath, "wx"); }
+      catch {
+        try { const st=statSync(lockPath); if (Date.now()-st.mtimeMs>30_000) { unlinkSync(lockPath); continue; } } catch { continue; } // #388 残留ロック回収
+        if (Date.now() > deadline) throw new Error("監査ログのロックを取得できませんでした");
+        const until = Date.now() + 10; while (Date.now() < until) { /* spin */ }
+      }
+    }
     try {
-      const tail = readChainTail(path);
+      if (existsSync(path) && readFileSync(path,"utf8").trim().length>0 && !verifyAuditChain(path).ok) throw new Error("監査ログ検証に失敗しました（アンカー欠落・末尾削除の疑い）。追記しません。"); // #368 洗浄防止
+      const tail = readChainTail(path); // 破損時は例外（#315）
       const seq = tail.seq + 1;
       const chained: ChainedAuditEntry = {
-        ...entry,
-        seq,
-        prev_hash: tail.hash,
-        hash: auditHash(entry, seq, tail.hash),
+        ...entry, seq, prev_hash: tail.hash, hash: auditHash(entry, seq, tail.hash),
       };
       appendFileSync(path, `${JSON.stringify(chained)}\n`, "utf8");
+      writeFileSync(`${path}.anchor.tmp`, JSON.stringify({ entries: seq, hash: chained.hash }), "utf8"); renameSync(`${path}.anchor.tmp`,`${path}.anchor`); // #314/#368 原子的更新
       return;
-    } catch {
-      // ファイルへ書けない場合は標準エラーへ落とす。
+    } finally {
+      closeSync(fd);
+      try { unlinkSync(lockPath); } catch { /* already removed */ }
     }
   }
   console.error(`[base-mcp-jp audit] ${JSON.stringify(entry)}`);

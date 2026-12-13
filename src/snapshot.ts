@@ -131,18 +131,15 @@ export function reorderSnapshot(
   };
 }
 
-/** ショップメモ（set_shop_memo）のスナップショット。注文者情報は含めない。 */
+/** ショップメモ（set_shop_memo）のスナップショット。#321: 本文は返さず長さのみ（個人情報漏出防止）。 */
 export function shopMemoSnapshot(uniqueKey: string, beforeText: string | null): Snapshot {
   return {
-    ...base("set_shop_memo", uniqueKey, { unique_key: uniqueKey, text: beforeText }),
-    undoable: beforeText !== null,
+    ...base("set_shop_memo", uniqueKey, { unique_key: uniqueKey, text_length: beforeText === null ? null : beforeText.length, text_masked: beforeText ? "***" : beforeText }),
+    undoable: false,
     undo_instructions: [
-      beforeText !== null
-        ? "戻す場合は undo_tool_call の引数で set_shop_memo を dry-run → confirm=true の順に実行してください。"
-        : "変更前のメモ本文を注文詳細から取得できなかったため、自動の戻し手順は作れません（メモが元々空だった可能性もあります）。戻す場合は空文字で set_shop_memo を実行するとメモを削除できます。",
+      "変更前メモ本文は個人情報を含み得るため返しません。戻す場合は管理画面で元のメモを確認して set_shop_memo を実行してください（空文字で削除できます）。",
     ],
-    undo_tool_call:
-      beforeText !== null ? { tool: "set_shop_memo", arguments: { unique_key: uniqueKey, text: beforeText } } : null,
+    undo_tool_call: null,
   };
 }
 

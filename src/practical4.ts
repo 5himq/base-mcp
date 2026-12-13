@@ -4,7 +4,7 @@ const name=(i:any)=>String(i?.name??i?.title??"");
 const brief=(i:any)=>({item_id:i.id,name:name(i),price:num(i.price),stock:num(i.stock),visible:i.visible??null,identifier:i.identifier??""});
 
 export function soldOutVisibleItems(items:any[]){
-  const rows=items.filter(i=>i.visible&&num(i.stock)<=0).map(brief);
+  const eff=(i:any)=>Array.isArray(i.variations)&&i.variations.length?i.variations.reduce((a:number,v:any)=>a+num(v.stock),0):num(i.stock); const rows=items.filter(i=>i.visible&&eff(i)<=0).map(i=>({...brief(i),stock:eff(i)})); // #397
   return {count:rows.length,items:rows.slice(0,50),note:"公開中なのに在庫0の商品です。自動で非公開にはしません。再入荷か非公開化を人間が判断してください。"};
 }
 export function zeroPriceItems(items:any[]){
@@ -37,10 +37,11 @@ export function hiddenWithStock(items:any[]){
     note:"在庫があるのに非公開の商品です。売り逃しの確認用で、自動公開はしません。"};
 }
 export function dispatchChecklist(orders:any[]){
-  const rows=orders.filter(o=>!o.dispatched&&!o.cancelled&&String(o.status??"")!=="cancelled")
+  const rows=orders.filter(o=>!o.dispatched&&!o.dispatched_at&&!o.delivery?.dispatched_at&&!o.cancelled&&String(o.status??"")!=="cancelled") // #362
+    .sort((a,b)=>String(a.ordered_at??a.created_at??"").localeCompare(String(b.ordered_at??b.created_at??""))) // #362 古い順
     .map(o=>({order_key:o.unique_key??o.id??null,ordered_at:o.ordered_at??o.created_at??null,
       total:num(o.total??o.total_price),item_count:o.item_count??(Array.isArray(o.items)?o.items.reduce((a:number,d:any)=>a+(d.status==="cancelled"?0:Math.max(0,num(d.amount??d.quantity??1))),0):null), // #292
       steps:["明細と在庫を照合","梱包・送り状を作成","dispatch_orderはconfirm_target_idに注文キーを正確に再入力"]}));
-  return {count:rows.length,orders:rows.slice(0,50),
+  return {count:rows.length,shown:Math.min(rows.length,50),orders:rows.slice(0,50), // #362
     note:"未発送注文の作業チェックリストです。個人情報は含みません。発送処理自体は行いません。"};
 }

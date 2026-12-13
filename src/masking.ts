@@ -35,7 +35,7 @@ const CONTEXT_ROOTS = new Set([
 ]);
 
 function normalizeKey(key: string): string {
-  return key.trim().replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().replace(/-/g, "_"); // #270 camelCase吸収
+  return key.normalize("NFKC").replace(/[\u200b-\u200f\ufeff\u00ad]/g,"").trim().replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().replace(/-/g, "_"); // #270/#367 隠し文字・NFKC吸収
 }
 
 function maskScalar(key: string, v: string): string {
@@ -54,10 +54,13 @@ function maskScalar(key: string, v: string): string {
     case "phone_number":
     case "mobile":
     case "telephone":
+    case "telephone_number":
       return v.length >= 4 ? `***-****-${v.slice(-4)}` : "***";
     case "zip_code":
     case "postal_code":
     case "zip":
+    case "zipcode":
+    case "postcode":
       return v.length >= 3 ? `${v.slice(0, 3)}-****` : "***";
     case "first":
     case "last":
@@ -80,25 +83,26 @@ function maskScalar(key: string, v: string): string {
   }
 }
 
-function maskValue(key: string, v: unknown): unknown {
+function maskValue(key: string, v: unknown, depth=0): unknown { if(depth>50) return '***';
   if (typeof v === "string") return v.length > 0 ? maskScalar(key, v) : v;
   if (typeof v === "number" || typeof v === "boolean") return "***";
-  if (Array.isArray(v)) return v.map((x) => maskValue(key, x));
-  if (v !== null && typeof v === "object") return maskInner(v, true);
+  if (Array.isArray(v)) return v.map((x) => maskValue(key, x, depth+1));
+  if (v !== null && typeof v === "object") return maskInner(v, true, depth+1);
   return v;
 }
 
-const isPersonalKey=(nk:string)=>PERSONAL_KEYS.has(nk)||/(^|_)(mail_address|email|phone|tel|mobile)(_|$)/.test(nk)||nk.endsWith("_address")||nk.startsWith("address_line")||["shop_memo","memo","note","message","comment"].includes(nk);
-function maskInner(value: unknown, inPersonalContext: boolean): unknown {
-  if (Array.isArray(value)) return value.map((v) => maskInner(v, inPersonalContext));
+const isPersonalKey=(nk:string)=>PERSONAL_KEYS.has(nk)||/(^|_)(mail_address|email|phone|tel|mobile)(_|$)/.test(nk)||nk.endsWith("_address")||nk.startsWith("address_line")||/(^|_)(memo|note|message|comment)(_|$)/.test(nk)||/(^|_)(display_name|contact_name|building_name|room_number)$/.test(nk)||["zipcode","postcode","telephone_number","cellular","fax_number"].includes(nk); // #367
+const isContextKey=(nk:string)=>CONTEXT_KEYS.has(nk)||/_(name|kana|address)$/.test(nk)||["zipcode","postcode","telephone_number","city_name","prefecture_name"].includes(nk); // #367 個人文脈内の接尾辞
+function maskInner(value: unknown, inPersonalContext: boolean, depth=0): unknown { if(depth>50) return "***"; // #304 深いネストで落ちない
+  if (Array.isArray(value)) return value.map((v) => maskInner(v, inPersonalContext, depth+1));
   if (value !== null && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       const nk = normalizeKey(k);
-      if (isPersonalKey(nk) || (inPersonalContext && CONTEXT_KEYS.has(nk))) {
+      if (isPersonalKey(nk) || (inPersonalContext && isContextKey(nk))) { // #367
         out[k] = maskValue(nk, v);
       } else {
-        out[k] = maskInner(v, inPersonalContext || CONTEXT_ROOTS.has(nk));
+        out[k] = maskInner(v, inPersonalContext || CONTEXT_ROOTS.has(nk), depth+1);
       }
     }
     return out;

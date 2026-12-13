@@ -1,6 +1,6 @@
 /** v0.0.17 候補141〜148: 実用性・安全性・導入容易性（分析の水増しではない）。 */
 import { envFlag, invalidBooleanEnv } from "./env.js";
-import { existsSync, accessSync, constants } from "node:fs";
+import { existsSync, accessSync, constants, readFileSync } from "node:fs";
 
 export const KNOWN_ENV = [
   "BASE_ACCESS_TOKEN","BASE_API_BASE_URL","BASE_MCP_AUDIT_LOG","BASE_MCP_CACHE",
@@ -18,8 +18,8 @@ export function buildDoctor(env: Record<string,string|undefined>, nodeVersion = 
     ? {level:"ok",code:"node_ok",message:`Node.js ${nodeVersion}（20以上）です。`,next_action:null}
     : {level:"error",code:"node_old",message:`Node.js ${nodeVersion} は古すぎます（20以上が必要）。`,next_action:"Node.js 20以上へ更新してください。"});
   const token = env.BASE_ACCESS_TOKEN ?? (env.BASE_ACCESS_TOKEN_FILE ? "file-configured-placeholder" : undefined);
-  if (!token) findings.push({level:"warn",code:"token_missing",message:"BASE_ACCESS_TOKEN が未設定です（--mock なら不要）。",next_action:"BASE Developersで最小権限トークンを発行し、MCPクライアント設定のenvへ入れてください。値は共有しないでください。"});
-  else {
+  if (!token && !argv.includes("--mock") && !envFlag(env.BASE_MCP_MOCK)) findings.push({level:"error",code:"token_missing",message:"BASE_ACCESS_TOKEN が未設定です（--mock なら不要）。",next_action:"BASE Developersで最小権限トークンを発行し、MCPクライアント設定のenvへ入れてください。値は共有しないでください。"});
+  else if (token) {
     if (token !== token.trim() || /^["'].*["']$/.test(token.trim()))
       findings.push({level:"error",code:"token_format",message:"トークンに前後空白または引用符が混入している可能性があります（値は表示しません）。",next_action:"空白・引用符を除いて設定し直してください。"});
     else if (token.trim().length < 10)
@@ -34,11 +34,11 @@ export function buildDoctor(env: Record<string,string|undefined>, nodeVersion = 
   if (envFlag(env.BASE_MCP_UNMASK)) findings.push({level:"warn",code:"unmask_enabled",message:"個人情報マスキング解除が許可されています。",next_action:"必要な作業時だけ有効化してください。"});
   for (const k of invalidBooleanEnv(env)) findings.push({level:"error",code:"boolean_env_invalid",message:`${k} の値が不正です（安全モードが無効になっています）。`,next_action:"1/true（有効）か 0/false（無効）で指定してください。"});
   if (env.BASE_ACCESS_TOKEN_FILE) {
-    try { if (!existsSync(env.BASE_ACCESS_TOKEN_FILE)) throw new Error("missing"); accessSync(env.BASE_ACCESS_TOKEN_FILE, constants.R_OK); }
+    try { if (!existsSync(env.BASE_ACCESS_TOKEN_FILE)) throw new Error("missing"); accessSync(env.BASE_ACCESS_TOKEN_FILE, constants.R_OK); if(!readFileSync(env.BASE_ACCESS_TOKEN_FILE,"utf8").trim()) throw new Error("empty"); }
     catch { findings.push({level:"error",code:"token_file_unreadable",message:"BASE_ACCESS_TOKEN_FILE のファイルが存在しないか読めません。",next_action:"パスと読み取り権限を確認してください。"}); }
   }
   if (env.BASE_API_BASE_URL) {
-    let okUrl=false; try { const u=new URL(env.BASE_API_BASE_URL); okUrl=u.protocol==="https:"||u.hostname==="localhost"||u.hostname==="127.0.0.1"; } catch {}
+    let okUrl=false; try { const u=new URL(env.BASE_API_BASE_URL); okUrl=(u.protocol==="https:"&&u.hostname==="apiv2.thebase.com")||u.hostname==="localhost"||u.hostname==="127.0.0.1"; } catch {}
     if (!okUrl) findings.push({level:"error",code:"base_url_invalid",message:"BASE_API_BASE_URL が不正です（https、またはローカル確認用localhostのみ）。",next_action:"送信先URLを確認してください。"});
   }
   if (env.BASE_MCP_MAX_RESULT_CHARS !== undefined && env.BASE_MCP_MAX_RESULT_CHARS.trim()!=="") {
@@ -50,6 +50,12 @@ export function buildDoctor(env: Record<string,string|undefined>, nodeVersion = 
     findings.push({level:"error",code:"write_budget_invalid",message:"BASE_MCP_MAX_WRITES_PER_SESSION は1以上の整数で指定してください。",next_action:"例: BASE_MCP_MAX_WRITES_PER_SESSION=20"});
   try { parseProtectedItemIds(env.BASE_MCP_PROTECTED_ITEM_IDS); parseProtectedItemIds(env.BASE_MCP_PROTECTED_CATEGORY_IDS); }
   catch { findings.push({level:"error",code:"protected_ids_invalid",message:"保護ID設定に不正な値があります。",next_action:"正の整数をカンマ区切りで指定してください。"}); }
+  const profIdx=argv.indexOf("--profile"); const toolProfile = (argv.find(a=>a.startsWith("--profile="))?.slice(10)) || (profIdx>=0?argv[profIdx+1]:undefined) || env.BASE_MCP_TOOL_PROFILE?.trim(); // #332 CLI優先・空白形式
+  if (toolProfile && !["all","readonly","catalog","orders","analytics","marketing"].includes(toolProfile)) findings.push({level:"error",code:"tool_profile_invalid",message:"ツールプロファイル名が不正です。",next_action:"all/readonly/catalog/orders/analytics/marketing のいずれかで指定してください。"});
+  if (env.BASE_MCP_SCHEDULE_FILE && existsSync(env.BASE_MCP_SCHEDULE_FILE)) { try{JSON.parse(readFileSync(env.BASE_MCP_SCHEDULE_FILE,"utf8"));}catch{findings.push({level:"error",code:"schedule_file_invalid",message:"BASE_MCP_SCHEDULE_FILE が不正なJSONです。",next_action:"JSON形式を確認してください。"});} }
+  if (env.BASE_MCP_SCHEDULE_FILE && !existsSync(env.BASE_MCP_SCHEDULE_FILE)) findings.push({level:"error",code:"schedule_file_missing",message:"BASE_MCP_SCHEDULE_FILE のファイルが存在しません。",next_action:"パスを確認してください。"});
+  for (const alias of (env.BASE_MCP_SHOPS??"").split(",").map(s=>s.trim()).filter(Boolean)) { const k=`BASE_MCP_TOKEN_${alias.toUpperCase().replace(/[^A-Z0-9]/g,"_")}`; if(!env[k]) findings.push({level:"error",code:"shop_token_missing",message:`店舗 ${alias} のトークン環境変数 ${k} が未設定です。`,next_action:"店舗ごとにトークンを設定してください。"}); }
+  if (env.BASE_MCP_WEBHOOK_URL) { let okHook=false; try{const u=new URL(env.BASE_MCP_WEBHOOK_URL); okHook=u.protocol==="https:"&&["hooks.slack.com","discord.com","discordapp.com"].includes(u.hostname);}catch{} if(!okHook) findings.push({level:"error",code:"webhook_url_invalid",message:"BASE_MCP_WEBHOOK_URL が不正です（https URLのみ）。",next_action:"Slack/DiscordのIncoming Webhook URLを確認してください。"}); }
   return {
     ok: !findings.some(f=>f.level==="error"),
     network_checked: false,
@@ -69,12 +75,14 @@ export function buildDoctor(env: Record<string,string|undefined>, nodeVersion = 
 }
 
 export type ConfigClient = "claude-desktop"|"cursor"|"vscode"|"generic"|"codex"|"gemini-cli"|"cline"|"windsurf";
-export function buildClientConfig(client: ConfigClient, readonly = true) {
-  const args = ["-y","base-mcp-jp",...(readonly?["--readonly"]:[])];
-  const server = { command:"npx", args, env:{ BASE_ACCESS_TOKEN:"ここに発行したトークン" } };
-  if (client === "vscode") return { servers:{ base:{ type:"stdio", ...server } } };
-  if (client === "codex") return { _note:"Codexのconfig.tomlへ [mcp_servers.base] として command/args/env を転記してください（形式はクライアント版で変わるため要確認）。", mcpServers:{ base:server } };
-  return { mcpServers:{ base:server } };
+export function buildClientConfig(client: ConfigClient, readonly = true, platform: string = process.platform) { // #381
+  const baseArgs = ["-y","base-mcp-jp",...(readonly?["--readonly"]:[])];
+  const server = platform==="win32" ? { command:"cmd", args:["/c","npx",...baseArgs], env:{ BASE_ACCESS_TOKEN:"ここに発行したトークン" } }
+    : { command:"npx", args:baseArgs, env:{ BASE_ACCESS_TOKEN:"ここに発行したトークン" } };
+  const dest:Record<string,string>={"claude-desktop":"claude_desktop_config.json の mcpServers へ貼ってください。",cursor:".cursor/mcp.json へ貼ってください。",vscode:".vscode/mcp.json へ貼ってください（settings.jsonではありません）。","gemini-cli":"~/.gemini/settings.json の mcpServers へ貼ってください。",cline:"ClineのMCP設定（cline_mcp_settings.json）の mcpServers へ貼ってください。",windsurf:"~/.codeium/windsurf/mcp_config.json の mcpServers へ貼ってください。",generic:"MCPクライアント設定の mcpServers へ貼ってください。"}; // #399
+  if (client === "vscode") return { _note:dest.vscode, servers:{ base:{ type:"stdio", ...server } } };
+  if (client === "codex") return { _note:"config_toml の内容を ~/.codex/config.toml へ貼ってください。", config_toml:`[mcp_servers.base]\ncommand = "${server.command}"\nargs = ${JSON.stringify(server.args)}\n\n[mcp_servers.base.env]\nBASE_ACCESS_TOKEN = "ここに発行したトークン"\n`, mcpServers:{ base:server } };
+  return { _note:dest[client]??dest.generic, mcpServers:{ base:server } };
 }
 
 export const csvCell = (v: unknown) => { // #293 全CSV共通
@@ -237,14 +245,14 @@ export function diffCatalog(current:any[], previous:any[]) {
 }
 export function pickingList(orders:any[], details:Record<string,any>={}) {
   const undispatched=new Set(["ordered","unpaid","unshippable","shipping"]);
-  const rows=orders.filter(o=>undispatched.has(o.status)&&!o.delivery?.dispatched_at)
+  const rows=orders.filter(o=>undispatched.has(o.status)&&!o.dispatched&&!o.dispatched_at&&!o.delivery?.dispatched_at) // #327 未発送定義統一
     .sort((a,b)=>String(a.ordered_at).localeCompare(String(b.ordered_at)))
     .map(o=>{ const d=details[o.unique_key]??{}; const lines=Array.isArray(d.items)?d.items:Array.isArray(d.order_items)?d.order_items:[];
-      return {unique_key:o.unique_key,status:o.status,ordered_at:o.ordered_at,item_count:o.item_count??lines.length,
-        items:lines.map((x:any)=>({name:x.name??x.title??x.item_name??null,quantity:x.quantity??x.count??1,variation:x.variation_name??x.variation??null}))};});
-  const totals=new Map<string,number>();
-  for(const r of rows) for(const i of r.items) if(i.name) totals.set(i.name,(totals.get(i.name)??0)+Number(i.quantity||0));
-  return {order_count:rows.length,orders:rows,item_totals:[...totals].map(([name,quantity])=>({name,quantity})).sort((a,b)=>b.quantity-a.quantity),
+      return {unique_key:o.unique_key,status:o.status,ordered_at:o.ordered_at,item_count:lines.filter((x:any)=>x.status!=="cancelled"&&Number(x.quantity??x.count??1)>0).reduce((s:number,x:any)=>s+Number(x.quantity??x.count??1),0), // #301
+        items:lines.filter((x:any)=>x.status!=="cancelled"&&Number(x.quantity??x.count??1)>0).map((x:any)=>({item_id:x.item_id??x.id??null,name:x.name??x.title??x.item_name??null,quantity:x.quantity??x.count??1,variation:x.variation_name??x.variation??null}))};}); // #301/#328
+  const totals=new Map<string,any>(); // #328 種類・商品IDで分ける
+  for(const r of rows) for(const i of r.items) if(i.name){const k=`${i.item_id??""}|${i.name}|${i.variation??""}`; const cur=totals.get(k)??{item_id:i.item_id,name:i.name,variation:i.variation,quantity:0}; cur.quantity+=Number(i.quantity||0); totals.set(k,cur);}
+  return {order_count:rows.length,orders:rows,item_totals:[...totals.values()].sort((a,b)=>b.quantity-a.quantity),
     note:"個人情報（氏名・住所・メール）は含みません。明細が取れない注文はitemsが空です。"};
 }
 export function parseMaxResultChars(v:string|undefined):number|null{
@@ -254,14 +262,21 @@ export function parseMaxResultChars(v:string|undefined):number|null{
   if(!(n>=1000&&n<=1000000)) throw new Error("BASE_MCP_MAX_RESULT_CHARS は1000〜1000000の整数で指定してください。");
   return n;
 }
-export function capResultText(text:string,max:number|null):string{
+export function capResultText(text:string,max:number|null):string{ // #377 エスケープ膨張込みで上限内
   if(max===null||text.length<=max)return text;
-  return JSON.stringify({truncated:true,original_chars:text.length,max_chars:max,
-    note:"結果が上限を超えたため切り詰めました。limit/compact/fieldsで絞って再取得してください。",
-    preview:text.slice(0,Math.max(0,max-300))});
+  let n=Math.max(0,max-300);
+  for(let i=0;i<40;i++){ const out=JSON.stringify({truncated:true,original_chars:text.length,max_chars:max,
+    note:"結果が上限を超えたため切り詰めました。limit/compact/fieldsで絞って再取得してください。",preview:text.slice(0,n)});
+    if(out.length<=max)return out; n=Math.max(0,n-(out.length-max)-1); if(n===0)return out.slice(0,max); }
+  return JSON.stringify({truncated:true,original_chars:text.length,max_chars:max});
 }
 export function selfTestReport(version:string){
-  return {ok:true,version,network_checked:false,token_required:false,
-    checks:["cli_parse","config_generation","csv_validation","catalog_diff","result_cap"].map(name=>({name,ok:true})),
+  const run=(name:string,fn:()=>boolean)=>{try{return{name,ok:!!fn()};}catch{return{name,ok:false};}};
+  const checks=[run("config_generation",()=>JSON.stringify(buildClientConfig("cursor")).includes("base-mcp-jp")),
+    run("csv_cell",()=>csvCell("=1+1").includes("'=")&&csvCell(-5)==='"-5"'),
+    run("result_cap",()=>capResultText("x".repeat(5000),1000).length<=1100),
+    run("doctor",()=>buildDoctor({BASE_MCP_MOCK:"1"}).ok===true),
+    run("protected_ids",()=>parseProtectedItemIds("1,2").size===2)];
+  return {ok:checks.every(c=>c.ok),version,network_checked:false,token_required:false,checks,
     note:"実API・トークンには触れていません。接続確認は --doctor と setup_diagnosis を使ってください。"};
 }

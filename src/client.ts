@@ -112,14 +112,14 @@ export class BaseClient {
   }
 
   /** GET リクエスト。クエリパラメータは undefined を除外する。 */
-  async get<T>(path: string, query: Record<string, string | number | boolean | undefined> = {}): Promise<T> {
+  async get<T>(path: string, query: Record<string, string | number | boolean | undefined> = {}, opts: { noCache?: boolean } = {}): Promise<T> { // #320 再照合用バイパス
     const params = new URLSearchParams();
     for (const [k, v] of Object.entries(query).sort(([a],[b])=>a.localeCompare(b))) {
       if (v !== undefined) params.set(k, String(v));
     }
     const qs = params.toString();
     const full = qs ? `${path}?${qs}` : path;
-    const ttl = envDisabled(process.env.BASE_MCP_CACHE) ? 0 : cacheTtlForPath(path);
+    const ttl = opts.noCache || envDisabled(process.env.BASE_MCP_CACHE) ? 0 : cacheTtlForPath(path);
     if (ttl > 0) { const hit = this.cache.get(full); if (hit !== undefined) return structuredClone(hit) as T; const inflight=this.inflight.get(full); if(inflight && inflight.gen===this.cacheGeneration) return structuredClone(await inflight.promise) as T; }
     const gen = this.cacheGeneration;
     const req=this.request<T>("GET", full);
@@ -199,6 +199,7 @@ export class BaseClient {
             if (idempotent && attempt < this.maxRetries) { attempt++; this.metrics.retries++; await this.sleepFn(backoffMs(attempt)); continue; }
             throw new BaseApiError(res.status, `BASE API 応答本文の読み取りに失敗しました。${idempotent?"時間をおいて再試行してください。":WRITE_UNKNOWN_NOTE}`, undefined, !idempotent);
           }
+          if (text.length > 20_000_000) { this.metrics.errors++; throw new BaseApiError(res.status, "BASE API 応答が大きすぎるため処理を中止しました。", undefined, !idempotent); } // #390
           if (text.trim() === "") return undefined as T;
           try {
             return JSON.parse(text) as T;

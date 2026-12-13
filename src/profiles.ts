@@ -42,18 +42,18 @@ export function parseShopProfiles(env: NodeJS.ProcessEnv): ShopProfile[] {
       const eq = entry.indexOf("=");
       if (eq <= 0) {
         throw new Error(
-          `BASE_MCP_PROFILES の形式が正しくありません: "${entry}"。` +
+          "BASE_MCP_PROFILES の形式が正しくありません（値は表示しません）。" + // #324
             "「名前=トークンの環境変数名」をカンマ区切りで指定してください（例: main=BASE_ACCESS_TOKEN,sub=BASE_MCP_TOKEN_SUB）。",
         );
       }
       const name = entry.slice(0, eq).trim();
       const tokenEnv = entry.slice(eq + 1).trim();
       if (!PROFILE_NAME_RE.test(name)) {
-        throw new Error(`プロファイル名が不正です: "${name}"。英数字・ハイフン・アンダースコア（64文字以内）で指定してください。`);
+        throw new Error("プロファイル名が不正です（値は表示しません）。英数字・ハイフン・アンダースコア（64文字以内）で指定してください。"); // #324
       }
       if (!ENV_NAME_RE.test(tokenEnv) || !(tokenEnv==="BASE_ACCESS_TOKEN"||tokenEnv.startsWith("BASE_MCP_TOKEN_"))) { // #271 任意env送信防止
         throw new Error(
-          `プロファイル "${name}" のトークン環境変数名が不正です: "${tokenEnv}"。` +
+          `プロファイル "${name}" のトークン環境変数名が不正です（値は表示しません）。` + // #324
             "大文字英数字・アンダースコアの環境変数名を指定してください（トークンの値そのものは書かないでください）。",
         );
       }
@@ -63,7 +63,7 @@ export function parseShopProfiles(env: NodeJS.ProcessEnv): ShopProfile[] {
     const aliases = (env.BASE_MCP_SHOPS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
     for (const alias of aliases) {
       if (!PROFILE_NAME_RE.test(alias)) {
-        throw new Error(`BASE_MCP_SHOPS の店舗名が不正です: "${alias}"。英数字・ハイフン・アンダースコア（64文字以内）で指定してください。`);
+        throw new Error("BASE_MCP_SHOPS の店舗名が不正です（値は表示しません）。英数字・ハイフン・アンダースコア（64文字以内）で指定してください。"); // #324
       }
       profiles.push({ name: alias, tokenEnv: tokenEnvForAlias(alias), source: "shops" });
     }

@@ -72,7 +72,7 @@ export function summarizeSales(orders: OrderSummaryLike[]): SalesSummary {
     const method = o.payment?.method ?? "unknown";
     byPayment[method] = (byPayment[method] ?? 0) + 1;
 
-    if (UNDISPATCHED_STATUSES.has(o.status) && !o.delivery?.dispatched_at) {
+    if (UNDISPATCHED_STATUSES.has(o.status) && !(o as any).dispatched && !(o as any).dispatched_at && !o.delivery?.dispatched_at) { // #341
       undispatchedKeys.push(o.unique_key);
     }
   }
@@ -173,7 +173,7 @@ interface ItemDetailLike extends ItemLike {
 export function analyzeShop(items: ItemDetailLike[], orders: OrderSummaryLike[], threshold = 5): ShopInsights {
   const visible = items.filter((i) => i.visible !== false);
   const hidden = items.filter((i) => i.visible === false);
-  const soldOut = visible.filter((i) => i.stock === 0).map((i) => ({ item_id: i.id, item_name: i.name }));
+  const effStock=(i:any)=>Array.isArray(i.variations)&&i.variations.length?i.variations.reduce((a:number,v:any)=>a+(Number(v.stock)||0),0):(i.stock??0); const soldOut = visible.filter((i) => effStock(i) === 0).map((i) => ({ item_id: i.id, item_name: i.name }));
   const noDetail = visible
     .filter((i) => !i.detail || i.detail.trim() === "")
     .map((i) => ({ item_id: i.id, item_name: i.name }));
@@ -224,7 +224,7 @@ export interface UndispatchedEntry {
 export function findUndispatched(orders: OrderSummaryLike[], now: Date = new Date()): UndispatchedEntry[] {
   const today = jstDate(now.toISOString());
   return orders
-    .filter((o) => UNDISPATCHED_STATUSES.has(o.status) && !o.delivery?.dispatched_at)
+    .filter((o) => UNDISPATCHED_STATUSES.has(o.status) && !(o as any).dispatched && !(o as any).dispatched_at && !o.delivery?.dispatched_at) // #341
     .map((o) => ({
       unique_key: o.unique_key,
       status: o.status,
@@ -352,8 +352,9 @@ export function findDormantCustomers(
   limit = 50,
   minOrders = 1,
 ): DormantCustomers {
-  const { byHash, identified } = aggregateCustomers(orders, hashFn);
   const asOf = jstDate(now.toISOString());
+  const scoped = orders.filter((o) => jstDate(o.ordered_at) <= asOf); // #379 基準日後の購入を混ぜない
+  const { byHash, identified } = aggregateCustomers(scoped, hashFn);
   const all = [...byHash.entries()]
     .filter(([, c]) => c.orders >= minOrders)
     .map(([customer_hash, c]) => ({
@@ -371,7 +372,7 @@ export function findDormantCustomers(
   return {
     threshold_days: thresholdDays,
     as_of_date: asOf,
-    order_count: orders.filter((o) => o.status !== "cancelled").length,
+    order_count: scoped.filter((o) => o.status !== "cancelled").length, // #379
     identified_orders: identified,
     unique_customers: byHash.size,
     dormant_count: all.length,
@@ -409,7 +410,7 @@ export function analyzeBestSellers(details: OrderDetailLike[], items: ItemLike[]
     if (o.status === "cancelled") continue;
     const seen = new Set<number>();
     for (const line of o.lines ?? []) {
-      if (line.status === "cancelled") continue;
+      if (line.status === "cancelled" || (line.amount ?? 0) <= 0) continue; // #343
       const cur = byItem.get(line.item_id) ?? { item_id: line.item_id, title: line.title ?? `商品ID ${line.item_id}`, quantity: 0, sales: 0, orders: 0 };
       cur.quantity += line.amount ?? 0;
       cur.sales += line.total ?? (line.price ?? 0) * (line.amount ?? 0);
@@ -451,8 +452,7 @@ export function analyzeCategories(items: CategoryItemLike[], details: OrderDetai
       const row = ensure(cat.id ?? null, cat.name);
       row.item_count++;
       if (item.visible === false) row.hidden_count++; else row.visible_count++;
-      row.stock_units += item.stock ?? 0;
-      row.stock_value += (item.price ?? 0) * (item.stock ?? 0);
+      const _es=Array.isArray((item as any).variations)&&(item as any).variations.length?(item as any).variations.reduce((a:number,v:any)=>a+(Number(v.stock)||0),0):(item.stock ?? 0); row.stock_units += _es; row.stock_value += (item.price ?? 0) * _es; // #397
       if (!item.detail?.trim()) row.no_detail_count++;
       if (!item.images?.length) row.no_image_count++;
     }
@@ -460,12 +460,12 @@ export function analyzeCategories(items: CategoryItemLike[], details: OrderDetai
   for (const o of details) {
     if (o.status === "cancelled") continue;
     for (const line of o.lines ?? []) {
-      if (line.status === "cancelled") continue;
+      if (line.status === "cancelled" || (line.amount ?? 0) <= 0) continue; // #343
       const cats = itemCats.get(line.item_id);
       const targets = cats?.length ? cats : [{ id: null as unknown as number, name: "カテゴリなし／商品未取得" }];
       for (const cat of targets) {
         const row = ensure(cat.id ?? null, cat.name);
-        row.sales += line.total ?? 0;
+        row.sales += line.total ?? (line.price ?? 0) * (line.amount ?? 0); // #359
         row.quantity += line.amount ?? 0;
       }
     }
@@ -521,14 +521,21 @@ export function analyzeSeasonality(orders: OrderSummaryLike[]) {
   const months = Object.keys(byMonth).sort();
   const curMonth = jstDate(new Date().toISOString()).slice(0,7);
   const filled: number[] = [];
-  if(months.length){ let [y,m]=months[0].split("-").map(Number); const [ey,em]=months[months.length-1].split("-").map(Number);
-    while(y<ey||(y===ey&&m<=em)){ const k=`${y}-${String(m).padStart(2,"0")}`; if(k!==curMonth) filled.push(byMonth[k]?.sales??0); m++; if(m>12){m=1;y++;} } }
-  const recent = filled.slice(-3);
+  if(months.length){ let [y,m]=months[0].split("-").map(Number);
+    // #361 0埋め終端は当月直前とデータ最終月の早い方（過去期間指定で未来側を埋めない）
+    const lastMonth=months[months.length-1]; const endMonth=lastMonth<curMonth?lastMonth:curMonth;
+    const [cy,cm]=endMonth.split("-").map(Number); const incl=endMonth===lastMonth&&lastMonth<curMonth;
+    while(y<cy||(y===cy&&m<cm)||(incl&&y===cy&&m===cm)){ const k=`${y}-${String(m).padStart(2,"0")}`; if(k!==curMonth) filled.push(byMonth[k]?.sales??0); m++; if(m>12){m=1;y++;} } }
+  const firstDate = orders.filter(o=>o.status!=="cancelled").map(o=>jstDate(o.ordered_at)).sort()[0] ?? "";
+  const recent = filled.slice(-3); // #380
+  const lastDataMonth = months[months.length-1];
+  const stale = !!lastDataMonth && lastDataMonth < curMonth && filled.length>0 && (()=>{const [ly,lm]=lastDataMonth.split("-").map(Number); const [cy2,cm2]=curMonth.split("-").map(Number); return (cy2-ly)*12+(cm2-lm)>1;})();
+  if (!recent.length && byMonth[curMonth]) { const est=byMonth[curMonth].sales; return { by_month: byMonth, by_weekday: byWeekday, next_month_simple_estimate: est, estimate_basis: "当月の途中売上（部分月）", estimate_first_month_may_be_partial: true, note: "当月のみのデータのため部分月の売上を目安として返します。季節性の判定には12か月以上のデータが必要です。" }; } // #396 部分月の可能性は下で明示（初販売月中と区別できないため除外しない）
   const estimate = recent.length ? Math.round(recent.reduce((a, b) => a + b, 0) / recent.length) : 0;
   return {
     by_month: byMonth, by_weekday: byWeekday,
     next_month_simple_estimate: estimate,
-    estimate_basis: recent.length ? `直近${recent.length}か月の売上平均` : "データなし",
+    estimate_basis: stale ? `直近${recent.length}か月の売上平均（最終データ${lastDataMonth}で鮮度が低い）` : recent.length ? `直近${recent.length}か月の売上平均` : "データなし", estimate_stale: stale, estimate_first_month_may_be_partial: !!(firstDate && !firstDate.endsWith("-01") && filled.length<=3),
     note: "単純平均による目安です。イベント・新刊・セール等の要因は含みません。季節性の判定には12か月以上のデータが必要です。",
   };
 }

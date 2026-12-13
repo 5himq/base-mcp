@@ -29,7 +29,7 @@ const CONTEXT_ROOTS = new Set([
 ]);
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-const PHONE_RE = /(?<!\d)(?:\+81[-\s]?[1-9]\d{0,3}|0\d{1,4})[-\s]\d{1,4}[-\s]\d{3,4}(?!\d)|(?<!\d)\+81[1-9]\d{8,9}(?!\d)|(?<!\d)0[789]0\d{8}(?!\d)|(?<!\d)0\d{9}(?!\d)/g; // #270 +81/空白/固定電話ハイフンなし
+const PHONE_RE = /(?<!\d)(?:\+81[-\s]?[1-9]\d{0,3}|0\d{1,4})[-\s]\d{1,4}[-\s]\d{3,4}(?!\d)|(?<!\d)\+81[1-9]\d{8,9}(?!\d)|(?<!\d)0[5789]0\d{8}(?!\d)|(?<!\d)0\d{9}(?!\d)/g; // #270 +81/空白/固定電話ハイフンなし
 const POSTAL_RE = /〒\s?\d{3}-?\d{4}(?!\d)|(?<!\d)\d{3}-\d{4}(?!\d)/g;
 
 /** 自由文中のPIIらしい文字列を伏せる。 */
@@ -41,28 +41,28 @@ export function scrubPiiText(text: string): string {
 }
 
 function normalizeKey(key: string): string {
-  return key.trim().replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().replace(/-/g, "_");
+  return key.normalize("NFKC").replace(/[\u200b-\u200f\ufeff\u00ad]/g,"").trim().replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().replace(/-/g, "_"); // #374
 }
 
-function maskPiiValue(v: unknown): unknown {
+function maskPiiValue(v: unknown, depth=0): unknown { if(depth>50) return '***';
   if (typeof v === "string") return v.length > 0 ? "***" : v;
   if (typeof v === "number" || typeof v === "boolean") return "***";
-  if (Array.isArray(v)) return v.map((x) => maskPiiValue(x));
-  if (v !== null && typeof v === "object") return maskPiiInner(v, true);
+  if (Array.isArray(v)) return v.map((x) => maskPiiValue(x, depth+1));
+  if (v !== null && typeof v === "object") return maskPiiInner(v, true, depth+1);
   return v;
 }
 
-function maskPiiInner(value: unknown, inPersonalContext: boolean): unknown {
+function maskPiiInner(value: unknown, inPersonalContext: boolean, depth=0): unknown { if(depth>50) return "***"; // #304 深いネストで落ちない
   if (typeof value === "string") return scrubPiiText(value);
-  if (Array.isArray(value)) return value.map((v) => maskPiiInner(v, inPersonalContext));
+  if (Array.isArray(value)) return value.map((v) => maskPiiInner(v, inPersonalContext, depth+1));
   if (value !== null && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       const nk = normalizeKey(k);
-      if (PII_KEYS.has(nk) || /(^|_)(mail_address|email|phone|tel|mobile)(_|$)/.test(nk) || nk.endsWith("_address") || nk.startsWith("address_line") || ["shop_memo","memo","note","message","comment"].includes(nk) || (inPersonalContext && CONTEXT_KEYS.has(nk))) {
+      if (PII_KEYS.has(nk) || /(^|_)(mail_address|email|phone|tel|mobile)(_|$)/.test(nk) || nk.endsWith("_address") || nk.startsWith("address_line") || ["shop_memo","memo","note","message","comment"].includes(nk) || ["zipcode","postcode","telephone_number"].includes(nk) || (inPersonalContext && (CONTEXT_KEYS.has(nk)||/_(name|kana|address)$/.test(nk)))) { // #367
         out[k] = maskPiiValue(v);
       } else {
-        out[k] = maskPiiInner(v, inPersonalContext || CONTEXT_ROOTS.has(nk));
+        out[k] = maskPiiInner(v, inPersonalContext || CONTEXT_ROOTS.has(nk), depth+1);
       }
     }
     return out;

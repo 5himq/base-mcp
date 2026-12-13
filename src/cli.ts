@@ -41,7 +41,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
       }
       return next;
     };
-    if((VALUE_FLAGS as readonly string[]).includes(flag)){if(seenFlags.has(flag))throw new Error(`${flag} が重複しています。`);seenFlags.add(flag);}
+    { const canon=flag==="-h"?"--help":flag==="-v"?"--version":flag; if(seenFlags.has(canon))throw new Error(`${canon} が重複しています。`); seenFlags.add(canon); } // #329
     switch (flag) {
       case "--help":
       case "-h":
@@ -103,5 +103,10 @@ export function parseCliArgs(argv: string[]): CliOptions {
     }
   }
   if(out.webhookPort!==undefined&&!out.webhookReceiver) throw new Error("--webhook-port は --webhook-receiver と併用してください。");
+  const single=[out.help&&"--help",out.version&&"--version",out.doctor&&"--doctor",out.selfTest&&"--self-test",out.printConfig&&"--print-config",out.verifyAudit&&"--verify-audit"].filter(Boolean); // #329 単発モード排他
+  if(single.length>1) throw new Error(`単発モードは1つだけ指定してください: ${single.join(", ")}（併用すると片方が無言で無視されるため拒否します）。`);
+  if(single.length===1 && !out.doctor){ const extra=[out.mock&&"--mock",out.readonly&&"--readonly",out.maskPii&&"--mask-pii",out.webhookReceiver&&"--webhook-receiver",out.profile&&"--profile",out.schedulerFile&&"--scheduler"].filter(Boolean);
+    if(extra.length) throw new Error(`単発モード ${single[0]} とサーバー系フラグ ${extra.join(", ")} は併用できません（無言で無視されるため拒否します）。`); } // #336
+  if(out.doctor && (out.webhookReceiver||out.schedulerFile)) throw new Error("--doctor と --webhook-receiver/--scheduler は併用できません。");
   return out;
 }

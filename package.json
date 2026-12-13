@@ -1,7 +1,7 @@
 {
   "name": "base-mcp-jp",
-  "version": "0.0.31",
-  "description": "BASE向け日本語MCPサーバー。ローカル実行・読み取り専用デフォルト・個人情報マスキング付きで、商品・種類・画像・カテゴリ・在庫・注文・売上分析までショップ運営をAIから支援します。",
+  "version": "0.0.40",
+  "description": "BASEショップをAIに日本語で頼めるMCPサーバー。在庫・未発送・売上集計、読み取り既定・マスキング付き、ローカル実行。",
   "mcpName": "io.github.5himq/base-mcp-jp",
   "license": "MIT",
   "homepage": "https://5himq.github.io/base-mcp-jp/",
@@ -17,20 +17,28 @@
     "mcp-server",
     "model-context-protocol",
     "base",
-    "thebase",
+    "base-mcp",
     "ec",
     "ecommerce",
     "japanese",
     "claude",
-    "cursor"
+    "cursor",
+    "在庫管理",
+    "未発送",
+    "売上集計",
+    "ネットショップ",
+    "日本語",
+    "同人ショップ"
   ],
   "type": "module",
   "bin": {
-    "base-mcp-jp": "dist/index.js"
+    "base-mcp-jp": "dist/index.js",
+    "base-mcp-jp-daily-report": "scripts/daily-report.mjs"
   },
   "files": [
     "dist",
     "README.md",
+    "llms.txt",
     "LICENSE",
     "scripts/daily-report.mjs"
   ],
@@ -45,7 +53,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "check-docs": "node scripts/check-docs.mjs",
-    "prepublishOnly": "npm run build && npm test"
+    "prepublishOnly": "npm run build && npm test && npm run check-docs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

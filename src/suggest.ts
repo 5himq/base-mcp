@@ -126,7 +126,7 @@ const competitorStats = competitors.length
 ? {
 count: competitors.length,
 min: competitors[0],
-median: competitors[Math.floor(competitors.length / 2)],
+median: competitors.length%2?competitors[Math.floor(competitors.length/2)]:(competitors[competitors.length/2-1]+competitors[competitors.length/2])/2, // #303
 max: competitors[competitors.length - 1],
 }
 : null;

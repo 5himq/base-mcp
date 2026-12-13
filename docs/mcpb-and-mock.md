@@ -36,8 +36,9 @@ BASE_MCP_MOCK=1 npx base-mcp-jp
 作成手順（想定）:
 
 ```bash
-npm ci --omit=dev   # 同梱する node_modules を用意（開発依存は含めない）
+npm ci              # 開発依存含め用意（buildにtypescriptが必要）
 npm run build       # dist/ を生成
+npm prune --omit=dev # 同梱前に開発依存を除く
 npm install -g @anthropic-ai/mcpb
 mcpb validate .     # manifest を仕様に対して検証
 mcpb pack .         # .mcpb アーカイブを生成
@@ -49,4 +50,4 @@ mcpb pack .         # .mcpb アーカイブを生成
 - Claude Desktop 等のホストアプリへ実際にインストールして起動確認も未実施です。
 - パック時に除外すべきファイル（`test/`、`docs/`、`src/` 等）の指定方法（`.mcpbignore` 等の有無・書式）は未確認のため、除外設定ファイルは置いていません。そのまま pack すると不要ファイルも同梱される可能性があります。
 - `user_config` の boolean 型等で有効化フラグを受け取る方法は、環境変数への差し込み形式が未確認のため採用していません。
-- manifest の `version` は現在の `package.json`（0.0.31）に合わせてあります。リリース時に両方を更新してください。
+- manifest の `version` は現在の `package.json`（0.0.40）に合わせてあります。リリース時に両方を更新してください。

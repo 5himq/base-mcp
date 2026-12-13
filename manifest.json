@@ -25,7 +25,8 @@
     "entry_point": "dist/index.js",
     "mcp_config": {
       "args": [
-        "${__dirname}/dist/index.js"
+        "${__dirname}/dist/index.js",
+        "--readonly"
       ],
       "command": "node",
       "env": {
@@ -43,5 +44,5 @@
       "type": "string"
     }
   },
-  "version": "0.0.31"
+  "version": "0.0.40"
 }

@@ -24,7 +24,7 @@ async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const cli = parseCliArgs(argv); // #91: 未知引数はfail-closed
   if (cli.selfTest) { console.log(JSON.stringify(selfTestReport(SERVER_VERSION), null, 2)); return; }
-  if (cli.doctor) { console.log(JSON.stringify(buildDoctor(process.env, process.versions.node, argv), null, 2)); return; }
+  if (cli.doctor) { const r=buildDoctor(process.env, process.versions.node, argv); console.log(JSON.stringify(r, null, 2)); if(!r.ok) process.exitCode=1; return; }
   if (cli.printConfig) { console.log(JSON.stringify(buildClientConfig(cli.printConfig as ConfigClient, true), null, 2)); return; }
   if (cli.verifyAudit) { const r = verifyAuditChain(cli.verifyAudit); console.log(JSON.stringify(r, null, 2)); if (!r.ok) process.exitCode = 1; return; }
   if (cli.version) {
@@ -32,7 +32,7 @@ async function main(): Promise<void> {
     return;
   }
   if (cli.help) {
-    console.error(
+    console.log(
       `${SERVER_NAME} v${SERVER_VERSION}\n` +
         "使い方: base-mcp-jp [--mock] [--profile=<名前>] [--readonly] [--mask-pii] [--webhook-receiver] [--scheduler=<設定JSON>] [--doctor] [--self-test] [--print-config=<クライアント>] [--verify-audit=<ファイル>] [--version]\n" +
         "  --mock  実APIなし・トークン不要のモックモードで起動します（環境変数 BASE_MCP_MOCK=1|true でも可）。\n" +
@@ -63,8 +63,9 @@ async function main(): Promise<void> {
     // モックモードではプロファイル切替先もモックに固定し、実APIへ出ない。
     ...(mock ? { clientFactory: () => createMockClient() } : {}),
   });
+  let receiver: Awaited<ReturnType<typeof startWebhookReceiver>> | undefined;
   if (cli.webhookReceiver) {
-    const receiver = await startWebhookReceiver({
+    receiver = await startWebhookReceiver({
       port: cli.webhookPort ?? 8787,
       secret: process.env.BASE_MCP_WEBHOOK_SECRET,
       onEvent: (e) => console.error(`Webhookイベント受信: type=${e.type}`),
@@ -85,6 +86,9 @@ async function main(): Promise<void> {
   }
   const transport = new StdioServerTransport();
   await server.connect(transport);
+  const shutdown=async()=>{ try{await receiver?.close();}catch{} process.exit(0); }; // #331 切断・シグナルで孤児化防止
+  process.stdin.on("end",()=>setTimeout(shutdown,250)); // #347 応答flush待ち
+  process.on("SIGTERM",shutdown); process.on("SIGINT",shutdown); // #371 コメントに飲まれていた登録を復活
   console.error(
     mock
       ? `${SERVER_NAME} v${SERVER_VERSION} を stdio で起動しました（モックモード: 実APIには接続せず、架空データだけを返します）。`
