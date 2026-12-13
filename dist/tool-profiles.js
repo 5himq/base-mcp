@@ -1,0 +1,90 @@
+/**
+ * 業務別ツールプロファイル分割＆Read-Only安全モード（#53）。
+ *
+ * ツール数が増えると、AIの選択ミスとコンテキスト消費が増える。
+ * --profile=<名前>（または BASE_MCP_TOOL_PROFILE）で業務に必要な
+ * ツールだけを登録し、--readonly（または BASE_MCP_READONLY=1）で
+ * 読み取り専用ツールだけに固定できる。
+ *
+ * 注意: ここでの「プロファイル」はツール集合のことであり、
+ * マルチショップの店舗プロファイル（#50、src/profiles.ts）とは別物。
+ */
+export const TOOL_PROFILES = ["all", "readonly", "catalog", "orders", "analytics", "marketing"];
+/** 常に含める共通ツール（接続確認・診断・店舗プロファイル確認）。 */
+const COMMON = ["get_shop", "setup_diagnosis", "list_shop_profiles", "recommend_tools", "server_metrics", "shop_overview"];
+/** 業務別ツール集合。all / readonly は別判定のためここには置かない。 */
+const PROFILE_TOOLS = {
+    // 商品・カテゴリ・画像・在庫まわり
+    catalog: [
+        "list_items", "get_item", "list_categories", "get_category", "low_stock_items",
+        "list_item_images", "list_item_variations", "create_item_draft", "update_stock",
+        "update_item", "create_category", "add_variation", "update_variation",
+        "reorder_variations", "create_upload_url", "add_item_image", "reorder_item_images",
+        "update_category", "add_item_to_category", "reorder_item", "reorder_category",
+        "bulk_update_stock", "bulk_create_item_drafts", "bulk_add_item_images",
+        "delete_item", "set_item_visibility", "delete_category", "delete_variation",
+        "delete_item_image", "remove_item_from_category", "suggest_item_copy", "suggest_price",
+    ],
+    // 注文・発送まわり
+    orders: [
+        "search_orders", "get_order", "list_delivery_companies", "set_shop_memo",
+        "notify_undispatched", "dispatch_order", "cancel_order", "update_order_amounts",
+        "update_order_customer_email", "update_order_shipping_address",
+        "update_order_delivery_datetime",
+    ],
+    // 売上・顧客分析まわり（読み取り中心）
+    analytics: [
+        "sales_summary", "shop_insights", "multi_shop_summary", "customer_insights",
+        "best_sellers", "category_insights", "campaign_report", "seasonal_forecast",
+        "sales_report", "competitor_price_check", "dormant_customers",
+        "notify_daily_sales", "notify_low_stock", "low_stock_items",
+    ],
+    // 告知・集客まわり
+    marketing: [
+        "draft_sns_post", "suggest_item_copy", "suggest_price", "list_items", "get_item",
+        "campaign_report", "best_sellers",
+    ],
+};
+/**
+ * CLI引数と環境変数から選択を解決する。
+ * 優先順位: CLI > 環境変数 > 既定（all、readonly無効）。
+ * 未知のプロファイル名は起動エラーにする（黙って全ツール公開しない）。
+ */
+export function resolveToolProfile(argv, env) {
+    let profileName;
+    for (let i = 0; i < argv.length; i++) {
+        const a = argv[i];
+        if (a.startsWith("--profile="))
+            profileName = a.slice("--profile=".length);
+        else if (a === "--profile")
+            profileName = argv[++i];
+    }
+    profileName ??= env.BASE_MCP_TOOL_PROFILE;
+    const profile = (profileName ?? "all");
+    if (!TOOL_PROFILES.includes(profile)) {
+        throw new Error(`未知のツールプロファイル "${profileName}" です。指定できるのは ${TOOL_PROFILES.join(" / ")} です。`);
+    }
+    const readonly = profile === "readonly" || argv.includes("--readonly") || env.BASE_MCP_READONLY === "1";
+    return { profile, readonly };
+}
+/**
+ * ツールを登録してよいか。
+ * - readonly有効時: readOnlyHint のツールだけ（通知送信・店舗切替も除外）。
+ * - all: 全て。業務別: 共通＋その業務の集合だけ。
+ */
+export function isToolAllowed(name, selection, annotations) {
+    if (selection.readonly && annotations?.readOnlyHint !== true)
+        return false;
+    if (selection.profile === "all" || selection.profile === "readonly")
+        return true;
+    if (COMMON.includes(name))
+        return true;
+    return PROFILE_TOOLS[selection.profile].includes(name);
+}
+/** 業務別プロファイルのツール一覧（診断・ドキュメント用）。 */
+export function profileToolNames(profile) {
+    if (profile === "all" || profile === "readonly")
+        return null;
+    return [...COMMON, ...PROFILE_TOOLS[profile]];
+}
+//# sourceMappingURL=tool-profiles.js.map

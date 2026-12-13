@@ -44,7 +44,7 @@ describe("ツール一覧", () => {
         "delete_item_image", "remove_item_from_category", "dispatch_order", "cancel_order", "update_order_amounts",
         "update_order_customer_email", "update_order_shipping_address", "update_order_delivery_datetime",
         "setup_diagnosis", "dormant_customers", "draft_sns_post", "bulk_add_item_images",
-        "list_shop_profiles", "switch_shop_profile"].sort(),
+        "list_shop_profiles", "switch_shop_profile", "recommend_tools", "server_metrics", "shop_overview"].sort(),
     );
     for (const t of tools) {
       expect(t.description).toMatch(/[ぁ-んァ-ヶ一-龠]/);

@@ -33,6 +33,7 @@ import { suggestItemCopy, suggestPrice, draftSnsPost } from "./suggest.js";
 import { buildSetupDiagnosis, type SetupProbeResult } from "./diagnosis.js";
 import { createHash } from "node:crypto";
 import { compactValue } from "./compact.js";
+import { pickFields, recommendTools, envelope } from "./quality.js";
 import {
   allShopProfiles, describeShopProfiles, findShopProfile, parseShopProfiles, profilesConfigured,
 } from "./profiles.js";
@@ -43,7 +44,7 @@ import {
 } from "./snapshot.js";
 
 export const SERVER_NAME = "base-mcp-jp";
-export const SERVER_VERSION = "0.10.0";
+export const SERVER_VERSION = "0.11.0";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -255,12 +256,13 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
         limit: z.number().int().min(1).max(100).optional().describe("取得件数（1〜100、既定20）。"),
         offset: z.number().int().min(0).max(1_000_000).optional().describe("取得開始位置（既定0）。"),
         compact: z.boolean().optional().describe("trueで説明文・画像等を落とした軽量出力（トークン節約）。"),
+        fields: z.array(z.string()).max(30).optional().describe("返すフィールド名の選択（トークン最適化）。例: [\"id\",\"title\",\"price\"]"),
       },
       annotations: readOnly,
     },
     async (args) => {
       try {
-        return ok(maybeCompact(
+        return ok(pickFields(maybeCompact(
           await client.get("/api/items", {
             visible: args.visible === undefined ? undefined : String(args.visible),
             category_id: args.category_id,
@@ -268,7 +270,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
             sort: args.sort,
             limit: args.limit,
             offset: args.offset,
-          }), args.compact));
+          }), args.compact), args.fields));
       } catch (e) {
         return err(e);
       }
@@ -2067,6 +2069,49 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
         active_profile: activeProfile,
         warning: `操作対象を "${activeProfile}" に切り替えました。以後の書き込みはこのショップへ実行されます。書き込み時は confirm_profile="${activeProfile}" の明示が必要です。`,
       });
+    } catch (e) { return err(e); }
+  });
+
+
+  // ---- 外部評価対応 #71-81（品質・効率・信頼性） ----
+  server.registerTool("recommend_tools", {
+    title: "ツール自動選択補助",
+    description: "やりたいことを日本語で渡すと、使うべきツールの候補を順に返します。ツール選択に迷ったら最初に使ってください。API呼び出しはしません。",
+    inputSchema: { query: z.string().min(1).max(500).describe("やりたいこと。例: 今月の売上と在庫状況を分析して") },
+    annotations: readOnly,
+  }, async (args) => ok(envelope({ query: args.query, recommended_tools: recommendTools(args.query) })));
+
+  server.registerTool("server_metrics", {
+    title: "可観測性メトリクス",
+    description: "このプロセスのAPI呼び出し数・エラー率・平均応答時間・再試行数・キャッシュ命中率を返します。トークンや個人情報は含みません。",
+    inputSchema: {}, annotations: readOnly,
+  }, async () => ok(envelope(client.metricsSummary(), { active_profile: activeProfile })));
+
+  server.registerTool("shop_overview", {
+    title: "ショップ総合概要（統合実行）",
+    description: "ショップ情報・商品数・在庫僅少・未発送・直近売上を1回の呼び出しでまとめて返します。複数ツールの往復を削減します。読み取りのみ。必要なスコープ: user.read / items.read / orders.read。",
+    inputSchema: { days: z.number().int().min(1).max(90).optional().describe("売上集計日数（既定30）") },
+    annotations: readOnly,
+  }, async (args) => {
+    try {
+      const days = args.days ?? 30;
+      const [shop, items, orders] = await Promise.all([
+        client.get<{ shop?: { name?: string; url?: string } }>("/api/user"),
+        fetchItems(client, 500),
+        client.get<OrderSummaryLike[]>("/api/orders", { limit: 100, offset: 0 }).catch(() => [] as OrderSummaryLike[]),
+      ]);
+      const since = Date.now() - days * 86400000;
+      const recent = (Array.isArray(orders) ? orders : []).filter((o) => {
+        const t = Date.parse(String((o as { ordered_at?: string }).ordered_at ?? ""));
+        return Number.isFinite(t) && t >= since;
+      });
+      return ok(envelope({
+        shop: { name: shop.shop?.name ?? null, url: shop.shop?.url ?? null },
+        item_count: items.length,
+        low_stock: findLowStock(items, 5).slice(0, 20),
+        undispatched: findUndispatched(Array.isArray(orders) ? orders : []).slice(0, 20),
+        sales: summarizeSales(recent),
+      }, { days, active_profile: activeProfile }));
     } catch (e) { return err(e); }
   });
 

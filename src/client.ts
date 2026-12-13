@@ -7,6 +7,7 @@
  *   クライアント側で最小間隔を空け、429 は Retry-After を尊重して再試行する。
  */
 
+import { TtlCache, cacheTtlForPath, newMetrics, metricsSummary, backoffMs, type Metrics } from "./quality.js";
 export const DEFAULT_BASE_URL = "https://apiv2.thebase.com";
 
 export interface BaseClientOptions {
@@ -46,6 +47,10 @@ export class BaseClient {
   private readonly sleepFn: (ms: number) => Promise<void>;
   private lastRequestAt = 0;
   private queue: Promise<unknown> = Promise.resolve();
+  private cache = new TtlCache<unknown>();
+  readonly metrics: Metrics = newMetrics();
+  metricsSummary() { return { ...metricsSummary(this.metrics), cache: this.cache.stats() }; }
+  clearCache() { this.cache.clear(); }
 
   constructor(options: BaseClientOptions = {}) {
     const token = options.token ?? process.env.BASE_ACCESS_TOKEN;
@@ -76,16 +81,23 @@ export class BaseClient {
       if (v !== undefined) params.set(k, String(v));
     }
     const qs = params.toString();
-    return this.request<T>("GET", qs ? `${path}?${qs}` : path);
+    const full = qs ? `${path}?${qs}` : path;
+    const ttl = process.env.BASE_MCP_CACHE === "0" ? 0 : cacheTtlForPath(path);
+    if (ttl > 0) { const hit = this.cache.get(full); if (hit !== undefined) return hit as T; }
+    const data = await this.request<T>("GET", full);
+    if (ttl > 0) this.cache.set(full, data, ttl);
+    return data;
   }
 
   /** POST リクエスト。 */
   async post<T>(path: string, body: unknown): Promise<T> {
+    this.cache.clear();
     return this.request<T>("POST", path, body);
   }
 
   /** PUT リクエスト（在庫設定・ショップメモ等の安全な書き込みに使う）。 */
   async put<T>(path: string, body?: unknown): Promise<T> {
+    this.cache.clear();
     return this.request<T>("PUT", path, body);
   }
 
@@ -104,7 +116,9 @@ export class BaseClient {
         this.lastRequestAt = Date.now();
 
         let res: Response;
+        const t0 = Date.now();
         try {
+          this.metrics.requests++;
           res = await this.fetchFn(`${this.baseUrl}${path}`, {
             method,
             headers: {
@@ -117,12 +131,15 @@ export class BaseClient {
         } catch (e) {
           if (attempt < this.maxRetries) {
             attempt++;
-            await this.sleepFn(500 * attempt);
+            this.metrics.retries++; await this.sleepFn(backoffMs(attempt));
             continue;
           }
           throw new BaseApiError(0, `BASE API への接続に失敗しました: ${(e as Error).message}`);
         }
 
+        this.metrics.total_ms += Date.now() - t0;
+        this.metrics.by_status[String(res.status)] = (this.metrics.by_status[String(res.status)] ?? 0) + 1;
+        if (!res.ok) this.metrics.errors++;
         if (res.ok) {
           if (res.status === 204) return undefined as T;
           return (await res.json()) as T;
@@ -143,7 +160,7 @@ export class BaseClient {
         if (retryable && attempt < this.maxRetries) {
           attempt++;
           const retryAfter = Number(res.headers.get("retry-after"));
-          const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 1000 * attempt;
+          this.metrics.retries++; const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : backoffMs(attempt);
           await this.sleepFn(waitMs);
           continue;
         }

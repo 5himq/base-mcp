@@ -14,7 +14,7 @@ export const TOOL_PROFILES = ["all", "readonly", "catalog", "orders", "analytics
 export type ToolProfile = (typeof TOOL_PROFILES)[number];
 
 /** 常に含める共通ツール（接続確認・診断・店舗プロファイル確認）。 */
-const COMMON = ["get_shop", "setup_diagnosis", "list_shop_profiles"] as const;
+const COMMON = ["get_shop", "setup_diagnosis", "list_shop_profiles", "recommend_tools", "server_metrics", "shop_overview"] as const;
 
 /** 業務別ツール集合。all / readonly は別判定のためここには置かない。 */
 const PROFILE_TOOLS: Record<Exclude<ToolProfile, "all" | "readonly">, readonly string[]> = {

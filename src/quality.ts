@@ -1,0 +1,87 @@
+/** 外部評価（2026-12-13）対応 #71-81: 品質・効率・信頼性。 */
+export class TtlCache<V> {
+  private m = new Map<string, { v: V; exp: number }>();
+  hits = 0; misses = 0;
+  constructor(private ttlMs = 60_000, private now = Date.now) {}
+  get(k: string): V | undefined {
+    const e = this.m.get(k);
+    if (!e || e.exp <= this.now()) { this.misses++; this.m.delete(k); return undefined; }
+    this.hits++; return e.v;
+  }
+  set(k: string, v: V, ttlMs = this.ttlMs) { this.m.set(k, { v, exp: this.now() + ttlMs }); }
+  clear() { this.m.clear(); }
+  stats() { return { hits: this.hits, misses: this.misses, size: this.m.size }; }
+}
+/** 鮮度重要（注文・在庫含む商品一覧）は短く、カテゴリ等は長く。 */
+export function cacheTtlForPath(path: string): number {
+  if (path.startsWith("/api/categories") || path.startsWith("/api/user")) return 300_000;
+  if (path.startsWith("/api/items")) return 30_000;
+  return 0; // orders等はキャッシュしない
+}
+export function pickFields(value: unknown, fields?: string[]): unknown {
+  if (!fields?.length) return value;
+  if (Array.isArray(value)) return value.map((v) => pickFields(v, fields));
+  if (value && typeof value === "object") {
+    const o: Record<string, unknown> = {};
+    for (const f of fields) if (f in (value as object)) o[f] = (value as Record<string, unknown>)[f];
+    return o;
+  }
+  return value;
+}
+/** 前回との差分（idキー配列・オブジェクト）。 */
+export function diffValues(prev: unknown, next: unknown): unknown {
+  if (JSON.stringify(prev) === JSON.stringify(next)) return { unchanged: true };
+  if (Array.isArray(prev) && Array.isArray(next)) {
+    const key = (x: unknown) => String((x as { id?: unknown; item_id?: unknown })?.id ?? (x as { item_id?: unknown })?.item_id ?? JSON.stringify(x));
+    const pm = new Map(prev.map((x) => [key(x), x])), nm = new Map(next.map((x) => [key(x), x]));
+    return {
+      added: next.filter((x) => !pm.has(key(x))),
+      removed_ids: [...pm.keys()].filter((k) => !nm.has(k)),
+      changed: next.filter((x) => pm.has(key(x)) && JSON.stringify(pm.get(key(x))) !== JSON.stringify(x)),
+    };
+  }
+  if (prev && next && typeof prev === "object" && typeof next === "object") {
+    const o: Record<string, unknown> = {};
+    for (const k of new Set([...Object.keys(prev), ...Object.keys(next)]))
+      if (JSON.stringify((prev as Record<string, unknown>)[k]) !== JSON.stringify((next as Record<string, unknown>)[k]))
+        o[k] = (next as Record<string, unknown>)[k];
+    return o;
+  }
+  return { before: prev, after: next };
+}
+export interface Metrics { requests: number; errors: number; retries: number; total_ms: number; by_status: Record<string, number>; }
+export const newMetrics = (): Metrics => ({ requests: 0, errors: 0, retries: 0, total_ms: 0, by_status: {} });
+export function metricsSummary(m: Metrics) {
+  return { ...m, avg_ms: m.requests ? Math.round(m.total_ms / m.requests) : 0, error_rate: m.requests ? +(m.errors / m.requests).toFixed(4) : 0 };
+}
+/** 構造化レスポンス統一エンベロープ。 */
+export const envelope = (data: unknown, meta: Record<string, unknown> = {}) => ({ ok: true, data, meta });
+/** 一括操作の部分成功を明示（途中失敗でも成功分を捨てない）。 */
+export async function runBulk<T>(items: T[], fn: (item: T, i: number) => Promise<unknown>) {
+  const results: Array<{ index: number; ok: boolean; result?: unknown; error?: string }> = [];
+  for (let i = 0; i < items.length; i++) {
+    try { results.push({ index: i, ok: true, result: await fn(items[i], i) }); }
+    catch (e) { results.push({ index: i, ok: false, error: e instanceof Error ? e.message : String(e) }); }
+  }
+  const succeeded = results.filter((r) => r.ok).length;
+  return { total: items.length, succeeded, failed: items.length - succeeded, partial: succeeded > 0 && succeeded < items.length, results };
+}
+const TOOL_HINTS: Array<[RegExp, string[]]> = [
+  [/売上|sales/, ["sales_summary", "sales_report", "best_sellers"]],
+  [/未発送|発送|注文/, ["search_orders", "notify_undispatched", "get_order"]],
+  [/在庫|売り切れ/, ["low_stock_items", "list_items", "bulk_update_stock"]],
+  [/商品.*(説明|コピー|文章)/, ["suggest_item_copy", "get_item"]],
+  [/価格|値段/, ["suggest_price", "competitor_price_check"]],
+  [/改善|分析|インサイト/, ["shop_insights", "shop_overview", "category_insights"]],
+  [/カテゴリ/, ["list_categories", "category_insights"]],
+  [/顧客|リピート/, ["customer_insights", "dormant_customers"]],
+];
+export function recommendTools(query: string): string[] {
+  const out: string[] = [];
+  for (const [re, tools] of TOOL_HINTS) if (re.test(query)) for (const t of tools) if (!out.includes(t)) out.push(t);
+  return out.length ? out : ["shop_overview", "get_shop", "shop_insights"];
+}
+/** 指数バックオフ＋ジッター（Retry-After優先は呼び出し側）。 */
+export function backoffMs(attempt: number, rand = Math.random): number {
+  return Math.min(30_000, 500 * 2 ** attempt) + Math.floor(rand() * 250);
+}
