@@ -2,15 +2,15 @@
   "name": "base-mcp-jp",
   "version": "0.5.0",
   "description": "BASE向け日本語MCPサーバー。ローカル実行・読み取り専用デフォルト・個人情報マスキング付きで、商品・種類・画像・カテゴリ・在庫・注文・売上分析までショップ運営をAIから支援します。",
-  "mcpName": "io.github.5himq/base-mcp",
+  "mcpName": "io.github.5himq/base-mcp-jp",
   "license": "MIT",
-  "homepage": "https://5himq.github.io/base-mcp/",
+  "homepage": "https://5himq.github.io/base-mcp-jp/",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/5himq/base-mcp.git"
+    "url": "git+https://github.com/5himq/base-mcp-jp.git"
   },
   "bugs": {
-    "url": "https://github.com/5himq/base-mcp/issues"
+    "url": "https://github.com/5himq/base-mcp-jp/issues"
   },
   "keywords": [
     "mcp",

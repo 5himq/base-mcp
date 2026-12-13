@@ -9,7 +9,7 @@ node scripts/daily-report.mjs --dry-run   # トークンなしで見本表示
 
 ## cron例（毎日9時）
 ```cron
-0 9 * * * cd /path/to/base-mcp && BASE_ACCESS_TOKEN=... BASE_MCP_WEBHOOK_URL=... /usr/bin/node scripts/daily-report.mjs --days 1
+0 9 * * * cd /path/to/base-mcp-jp && BASE_ACCESS_TOKEN=... BASE_MCP_WEBHOOK_URL=... /usr/bin/node scripts/daily-report.mjs --days 1
 ```
 トークンは環境変数やシークレット管理で渡し、crontabやリポジトリへ直書きしないでください。
 

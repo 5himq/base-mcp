@@ -10,7 +10,7 @@ published: false
 
 ネットショップ作成サービス「BASE」の運営を、Claude DesktopやCursorなどのAIから日本語で支援できるMCP（Model Context Protocol）サーバーを公開しました。
 
-- GitHub: https://github.com/5himq/base-mcp
+- GitHub: https://github.com/5himq/base-mcp-jp
 - 非公式ツールです。BASE株式会社とは関係がありません。BASE API v2（β）を利用しています。
 
 ## なぜ作ったか
