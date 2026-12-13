@@ -58,7 +58,7 @@
       "transport": {
         "type": "stdio"
       },
-      "version": "0.8.0"
+      "version": "0.9.0"
     }
   ],
   "repository": {
@@ -66,5 +66,5 @@
     "url": "https://github.com/5himq/base-mcp-jp"
   },
   "title": "BASE MCP (Japanese)",
-  "version": "0.8.0"
+  "version": "0.9.0"
 }

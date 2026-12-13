@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0 (2026-12-13)
+- 判定7の新規候補53〜57を実装：業務別ツールプロファイル分割 `--profile=catalog|orders|analytics|marketing|readonly` とRead-Only安全モード `--readonly`（#53、プロファイル外・書き込み系は登録自体しない）、PII自動マスキング `--mask-pii`（#54、全出力対象・UNMASKより優先）、Webhook受信基盤 `--webhook-receiver`（#56、127.0.0.1のみ・重複排除・状態キャッシュ・任意HMAC署名。公式Webhook仕様は未確認と明記）
+- BASE Apps正式掲載は公式ヘルプで「申請や公募を行っていない」を確認し、要件調査・申請準備・再開条件を docs/base-apps-listing.md に整理（#55、申請提出なし）
+- マネージドRemote MCPフリーミアム課金／有償導入支援の事業モデル・価格案・導線案を docs/managed-remote-pricing.md に設計（#57、課金開始・対外提示なし）
+- 計61ツール＋Prompts8件＋Resources4件、テスト99件
+
 ## 0.8.0 (2026-12-13)
 - 判定6の新規候補47〜52を実装：Resources 4件＋危険操作のElicitation確認（#47、非対応クライアントは従来確認で後方互換）、書き込み前スナップショット＆undo手順（#48、戻せない操作はundo不可と明記）、--mockモードと.mcpb用manifest（#49、実パックは未検証）、マルチショッププロファイル切替 `list_shop_profiles`／`switch_shop_profile` と書き込み時のconfirm_profile必須（#50）
 - Remote MCP＋公式化の設計と切り分け docs/remote-mcp-design.md（#51、設計のみ）、マルチMCP連携レシピ集 docs/recipes.md（#52、会計・法務・通知×各2件）

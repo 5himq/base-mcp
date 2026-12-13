@@ -16,6 +16,8 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mc
 import { z } from "zod";
 import { BaseClient, BaseApiError } from "./client.js";
 import { maskPersonalInfo } from "./masking.js";
+import { maskPiiDeep, scrubPiiText } from "./pii.js";
+import { isToolAllowed, type ToolProfileSelection } from "./tool-profiles.js";
 import {
   DANGER_GROUP_ENV,
   DANGER_GROUP_LABEL,
@@ -40,7 +42,7 @@ import {
 } from "./snapshot.js";
 
 export const SERVER_NAME = "base-mcp-jp";
-export const SERVER_VERSION = "0.8.0";
+export const SERVER_VERSION = "0.9.0";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -72,12 +74,29 @@ export interface ServerOptions {
   auditLog?: AuditLogFn;
   /** --mock モードか（#49）。モックであることを診断・プロファイル一覧に明示する。 */
   mock?: boolean;
+  /** 業務別ツールプロファイル＆Read-Only安全モード（#53）。 */
+  toolProfile?: ToolProfileSelection;
+  /** PII自動マスキングモード（#54）。UNMASK許可より優先される。 */
+  maskPii?: boolean;
 }
 
 export function createServer(initialClient: BaseClient, options: ServerOptions = {}): McpServer {
   const clientFactory = options.clientFactory ?? ((token: string) => new BaseClient({ token }));
   const auditLog = options.auditLog ?? defaultAuditLog;
   const mockMode = options.mock ?? false;
+  const toolProfile: ToolProfileSelection = options.toolProfile ?? { profile: "all", readonly: false };
+  const maskPii = options.maskPii ?? false;
+  // #54: 全ツール出力をPIIマスキングしてから返す（エラー文も伏せる）。
+  const ok = (data: unknown): ToolResult =>
+    maskPii
+      ? { content: [{ type: "text", text: JSON.stringify(maskPiiDeep(data)) }] }
+      : { content: [{ type: "text", text: JSON.stringify(data) }] };
+  const err = (e: unknown): ToolResult => {
+    const base = e instanceof BaseApiError
+      ? e.message
+      : `予期しないエラーが発生しました: ${(e as Error).message ?? String(e)}`;
+    return { content: [{ type: "text", text: maskPii ? scrubPiiText(base) : base }], isError: true };
+  };
   // マルチショッププロファイル（#50）: 現在の操作対象クライアントとプロファイル名。
   // 切替は switch_shop_profile（confirm必須）でのみ行う。
   let client = initialClient;
@@ -136,6 +155,9 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
   }
 
   function writeGate(confirm?: boolean, confirmProfile?: string): ToolResult | null {
+    if (toolProfile.readonly) {
+      return err(new Error("Read-Only安全モード（--readonly）では書き込みできません。読み取り専用ツールだけが有効です。"));
+    }
     if (!confirm) return null;
     const profileError = profileGateError(confirmProfile);
     if (profileError) return err(new Error(profileError));
@@ -171,6 +193,15 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
   const withUndo = (snapshot: Snapshot) => ({ snapshot, undo_instructions: snapshot.undo_instructions });
 
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
+  // #53: プロファイル外・readonly時の書き込み系ツールは登録自体しない。
+  {
+    const original = server.registerTool.bind(server) as (...args: unknown[]) => unknown;
+    (server as unknown as { registerTool: unknown }).registerTool = (
+      name: string,
+      config: { annotations?: { readOnlyHint?: boolean } },
+      cb: unknown,
+    ) => (isToolAllowed(name, toolProfile, config?.annotations) ? original(name, config, cb) : undefined);
+  }
 
   server.registerTool(
     "get_shop",

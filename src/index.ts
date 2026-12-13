@@ -10,26 +10,46 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { BaseClient } from "./client.js";
 import { createMockClient, isMockMode } from "./mock.js";
 import { createServer, SERVER_NAME, SERVER_VERSION } from "./server.js";
+import { resolveToolProfile, TOOL_PROFILES } from "./tool-profiles.js";
+import { isMaskPiiMode } from "./pii.js";
+import { startWebhookReceiver } from "./webhook-receiver.js";
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv.includes("--help") || argv.includes("-h")) {
     console.error(
       `${SERVER_NAME} v${SERVER_VERSION}\n` +
-        "使い方: base-mcp-jp [--mock]\n" +
+        "使い方: base-mcp-jp [--mock] [--profile=<名前>] [--readonly] [--mask-pii] [--webhook-receiver]\n" +
         "  --mock  実APIなし・トークン不要のモックモードで起動します（環境変数 BASE_MCP_MOCK=1 でも可）。\n" +
         "          返るデータは全て架空のサンプルです。書き込みゲートは通常どおり維持されます。\n" +
+        `  --profile=<名前>  業務別ツールプロファイル（${TOOL_PROFILES.join(" / ")}）。環境変数 BASE_MCP_TOOL_PROFILE でも可。\n` +
+        "  --readonly  読み取り専用ツールだけを登録する安全モード（BASE_MCP_READONLY=1 でも可）。\n" +
+        "  --mask-pii  全出力の個人情報を自動マスキングします（BASE_MCP_MASK_PII=1 でも可）。\n" +
+        "  --webhook-receiver  Webhook受信を 127.0.0.1 で併走させます（--webhook-port=<番号>、既定8787）。\n" +
         "通常起動には環境変数 BASE_ACCESS_TOKEN が必要です。",
     );
     return;
   }
   const mock = isMockMode(argv, process.env);
+  const toolProfile = resolveToolProfile(argv, process.env);
+  const maskPii = isMaskPiiMode(argv, process.env);
   const client = mock ? createMockClient() : new BaseClient();
   const server = createServer(client, {
     mock,
+    toolProfile,
+    maskPii,
     // モックモードではプロファイル切替先もモックに固定し、実APIへ出ない。
     ...(mock ? { clientFactory: () => createMockClient() } : {}),
   });
+  if (argv.includes("--webhook-receiver")) {
+    const portArg = argv.find((a) => a.startsWith("--webhook-port="));
+    const receiver = await startWebhookReceiver({
+      port: portArg ? Number(portArg.slice("--webhook-port=".length)) : 8787,
+      secret: process.env.BASE_MCP_WEBHOOK_SECRET,
+      onEvent: (e) => console.error(`Webhookイベント受信: type=${e.type}`),
+    });
+    console.error(`Webhook受信を 127.0.0.1:${receiver.port()} で開始しました（外部公開はしません）。`);
+  }
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error(
