@@ -2,19 +2,28 @@
 export class TtlCache<V> {
   private m = new Map<string, { v: V; exp: number }>();
   hits = 0; misses = 0;
-  constructor(private ttlMs = 60_000, private now = Date.now) {}
+  /** 件数上限（#92）。超過時は古いものから落とす。 */
+  constructor(private ttlMs = 60_000, private now = Date.now, private maxEntries = 500) {}
   get(k: string): V | undefined {
     const e = this.m.get(k);
     if (!e || e.exp <= this.now()) { this.misses++; this.m.delete(k); return undefined; }
     this.hits++; return e.v;
   }
-  set(k: string, v: V, ttlMs = this.ttlMs) { this.m.set(k, { v, exp: this.now() + ttlMs }); }
+  set(k: string, v: V, ttlMs = this.ttlMs) {
+    this.m.delete(k); // 更新時は最新として扱う
+    this.m.set(k, { v, exp: this.now() + ttlMs });
+    while (this.m.size > this.maxEntries) {
+      const oldest = this.m.keys().next().value;
+      if (oldest === undefined) break;
+      this.m.delete(oldest);
+    }
+  }
   clear() { this.m.clear(); }
   stats() { return { hits: this.hits, misses: this.misses, size: this.m.size }; }
 }
 /** 鮮度重要（注文・在庫含む商品一覧）は短く、カテゴリ等は長く。 */
 export function cacheTtlForPath(path: string): number {
-  if (path.startsWith("/api/categories") || path.startsWith("/api/user")) return 300_000;
+  if (path.startsWith("/api/item_categories") || path.startsWith("/api/user")) return 300_000;
   if (path.startsWith("/api/items")) return 30_000;
   return 0; // orders等はキャッシュしない
 }

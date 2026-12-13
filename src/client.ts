@@ -8,6 +8,7 @@
  */
 
 import { TtlCache, cacheTtlForPath, newMetrics, metricsSummary, backoffMs, type Metrics } from "./quality.js";
+import { envDisabled } from "./env.js";
 export const DEFAULT_BASE_URL = "https://apiv2.thebase.com";
 
 export interface BaseClientOptions {
@@ -23,18 +24,37 @@ export interface BaseClientOptions {
   maxRetries?: number;
   /** 待機関数（テスト時に差し替える）。 */
   sleepFn?: (ms: number) => Promise<void>;
+  /** 1リクエストのタイムアウト（既定30秒、#87）。 */
+  timeoutMs?: number;
 }
 
 export class BaseApiError extends Error {
   readonly status: number;
   readonly problemType?: string;
-  constructor(status: number, message: string, problemType?: string) {
+  /** 書き込みが実行されたかどうか不明な失敗か（#83）。 */
+  readonly outcomeUnknown: boolean;
+  constructor(status: number, message: string, problemType?: string, outcomeUnknown = false) {
     super(message);
     this.name = "BaseApiError";
     this.status = status;
     this.problemType = problemType;
+    this.outcomeUnknown = outcomeUnknown;
   }
 }
+
+/** Retry-After（秒数 / HTTP-date）をミリ秒へ。上限60秒（#87）。不正値は null。 */
+export function parseRetryAfterMs(header: string | null, nowMs: number = Date.now()): number | null {
+  if (!header) return null;
+  const trimmed = header.trim();
+  if (/^\d+$/.test(trimmed)) return Math.min(60_000, Number(trimmed) * 1000);
+  const at = Date.parse(trimmed);
+  if (Number.isFinite(at)) return Math.min(60_000, Math.max(0, at - nowMs));
+  return null;
+}
+
+const WRITE_UNKNOWN_NOTE =
+  "書き込みが実行されたかどうかは不明です（結果不明）。自動再試行はしていません（非冪等な書き込みの二重実行防止）。" +
+  "同じリクエストを再送する前に、対象を取得して現在の状態を確認してください。";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -45,6 +65,7 @@ export class BaseClient {
   private readonly minIntervalMs: number;
   private readonly maxRetries: number;
   private readonly sleepFn: (ms: number) => Promise<void>;
+  private readonly timeoutMs: number;
   private lastRequestAt = 0;
   private queue: Promise<unknown> = Promise.resolve();
   private cache = new TtlCache<unknown>();
@@ -67,6 +88,7 @@ export class BaseClient {
     this.minIntervalMs = options.minIntervalMs ?? 1100;
     this.maxRetries = options.maxRetries ?? 2;
     this.sleepFn = options.sleepFn ?? sleep;
+    this.timeoutMs = options.timeoutMs ?? 30_000;
   }
 
   /** トークンが渡っているかだけを返す（セットアップ診断用。値は決して返さない）。 */
@@ -82,7 +104,7 @@ export class BaseClient {
     }
     const qs = params.toString();
     const full = qs ? `${path}?${qs}` : path;
-    const ttl = process.env.BASE_MCP_CACHE === "0" ? 0 : cacheTtlForPath(path);
+    const ttl = envDisabled(process.env.BASE_MCP_CACHE) ? 0 : cacheTtlForPath(path);
     if (ttl > 0) { const hit = this.cache.get(full); if (hit !== undefined) return hit as T; }
     const data = await this.request<T>("GET", full);
     if (ttl > 0) this.cache.set(full, data, ttl);
@@ -101,9 +123,13 @@ export class BaseClient {
     return this.request<T>("PUT", path, body);
   }
 
-  /** DELETE リクエスト。現時点ではツールから公開していない（将来の明示有効化用）。 */
+  /** DELETE リクエスト。実行後（失敗・結果不明時も含む）にキャッシュを消去する（#92）。 */
   async delete<T>(path: string): Promise<T> {
-    return this.request<T>("DELETE", path);
+    try {
+      return await this.request<T>("DELETE", path);
+    } finally {
+      this.cache.clear();
+    }
   }
 
   private request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -117,10 +143,14 @@ export class BaseClient {
 
         let res: Response;
         const t0 = Date.now();
+        // #83: 自動再試行は冪等なGETのみ。書き込み（POST/PUT/DELETE）は
+        // 結果不明のまま再送すると二重実行になるため再試行しない。
+        const idempotent = method === "GET" || (method === "POST" && path.startsWith("/api/orders/search")); // 注文検索は読み取り専用POST
         try {
           this.metrics.requests++;
           res = await this.fetchFn(`${this.baseUrl}${path}`, {
             method,
+            signal: AbortSignal.timeout(this.timeoutMs),
             headers: {
               Authorization: `Bearer ${this.token}`,
               Accept: "application/json",
@@ -129,12 +159,16 @@ export class BaseClient {
             ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
           });
         } catch (e) {
-          if (attempt < this.maxRetries) {
+          if (idempotent && attempt < this.maxRetries) {
             attempt++;
             this.metrics.retries++; await this.sleepFn(backoffMs(attempt));
             continue;
           }
-          throw new BaseApiError(0, `BASE API への接続に失敗しました: ${(e as Error).message}`);
+          const timedOut = (e as Error).name === "TimeoutError" || (e as Error).name === "AbortError";
+          const reason = timedOut
+            ? `BASE API へのリクエストがタイムアウトしました（${Math.round(this.timeoutMs / 1000)}秒）。`
+            : `BASE API への接続に失敗しました: ${(e as Error).message}`;
+          throw new BaseApiError(0, idempotent ? reason : `${reason}${WRITE_UNKNOWN_NOTE}`, undefined, !idempotent);
         }
 
         this.metrics.total_ms += Date.now() - t0;
@@ -142,7 +176,20 @@ export class BaseClient {
         if (!res.ok) this.metrics.errors++;
         if (res.ok) {
           if (res.status === 204) return undefined as T;
-          return (await res.json()) as T;
+          const text = await res.text();
+          if (text.trim() === "") return undefined as T;
+          try {
+            return JSON.parse(text) as T;
+          } catch {
+            // #87: 非JSON応答は成功として扱わずエラー化する。
+            throw new BaseApiError(
+              res.status,
+              `BASE API がJSONでない応答を返しました（HTTP ${res.status}）。` +
+                (idempotent ? "時間をおいて再試行してください。" : WRITE_UNKNOWN_NOTE),
+              undefined,
+              !idempotent,
+            );
+          }
         }
 
         // エラーは RFC 9457 Problem Details 形式。
@@ -157,15 +204,21 @@ export class BaseClient {
         }
 
         const retryable = res.status === 429 || res.status >= 500;
-        if (retryable && attempt < this.maxRetries) {
+        if (idempotent && retryable && attempt < this.maxRetries) {
           attempt++;
-          const retryAfter = Number(res.headers.get("retry-after"));
-          this.metrics.retries++; const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : backoffMs(attempt);
+          this.metrics.retries++;
+          const waitMs = parseRetryAfterMs(res.headers.get("retry-after")) ?? backoffMs(attempt);
           await this.sleepFn(waitMs);
           continue;
         }
 
-        throw new BaseApiError(res.status, errorMessageJa(res.status, detail), problemType);
+        const unknown = !idempotent && retryable;
+        throw new BaseApiError(
+          res.status,
+          errorMessageJa(res.status, detail) + (unknown ? WRITE_UNKNOWN_NOTE : ""),
+          problemType,
+          unknown,
+        );
       }
     };
     const result = this.queue.then(run, run);

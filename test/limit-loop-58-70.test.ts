@@ -90,12 +90,12 @@ describe("#61 時間駆動スケジュール自律実行", () => {
     expect(parseSchedule("interval:30m")).toEqual({ kind: "interval", minutes: 30 });
     expect(() => parseSchedule("interval:1m")).toThrow(/短すぎ/);
     expect(() => parseSchedule("cron:* * * * *")).toThrow(/未知/);
-    const from = new Date(2026, 11, 13, 10, 0, 0); // 日曜
-    expect(nextRunAt("daily:09:00", from).getDate()).toBe(14);
-    expect(nextRunAt("daily:11:00", from).getDate()).toBe(13);
+    // #96: daily/weeklyはJST判定。2026-12-13T01:00Z = JST 12-13 10:00（日曜）
+    const from = new Date("2026-12-13T01:00:00Z");
+    expect(nextRunAt("daily:09:00", from).toISOString()).toBe("2026-12-14T00:00:00.000Z"); // 翌日09:00 JST
+    expect(nextRunAt("daily:11:00", from).toISOString()).toBe("2026-12-13T02:00:00.000Z"); // 当日11:00 JST
     const weekly = nextRunAt("weekly:mon:09:00", from);
-    expect(weekly.getDay()).toBe(1);
-    expect(weekly.getDate()).toBe(14);
+    expect(weekly.toISOString()).toBe("2026-12-14T00:00:00.000Z"); // 月曜09:00 JST
   });
 
   it("書き込み・危険操作はスケジュール対象にできない", () => {

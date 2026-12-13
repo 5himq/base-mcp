@@ -206,9 +206,16 @@ describe("notify_undispatched / notify_daily_sales（dry-run）", () => {
     expect(data.summary.total_sales).toBe(4300);
     expect(data.text).toContain("4,300円");
   });
-  it("Webhook未設定時は日本語エラー", async () => {
+  it("confirmなしは送信せずプレビューを返す（#86 dry_run既定true）", async () => {
     delete process.env.BASE_MCP_WEBHOOK_URL;
-    const { isError, text } = await callTool("notify_undispatched", {});
+    const { isError, data } = await callTool("notify_undispatched", {});
+    expect(isError).toBe(false);
+    expect(data.dry_run).toBe(true);
+    expect(data.note).toContain("confirm=true");
+  });
+  it("送信指定時（confirm+dry_run=false）にWebhook未設定なら日本語エラー", async () => {
+    delete process.env.BASE_MCP_WEBHOOK_URL;
+    const { isError, text } = await callTool("notify_undispatched", { confirm: true, dry_run: false });
     expect(isError).toBe(true);
     expect(text).toContain("BASE_MCP_WEBHOOK_URL");
   });

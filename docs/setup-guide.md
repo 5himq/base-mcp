@@ -127,7 +127,7 @@ AIに「セットアップ診断をして」と頼んでください（`setup_di
 ## Q8. その他の設定は必要ですか？（任意）
 
 - **個人情報マスキング解除**：注文者情報は既定でマスキングされます。発送作業などで必要なときだけ `BASE_MCP_UNMASK: "1"` を設定し、ツール側でも `include_personal_info: true` を指定してください。終わったら外すのが安全です。
-- **Slack / Discord通知**：`BASE_MCP_WEBHOOK_URL` にIncoming Webhook URLを設定すると、在庫・未発送・売上の通知ツールが使えます。`dry_run: true` で送信せず本文だけ確認できます。
+- **Slack / Discord通知**：`BASE_MCP_WEBHOOK_URL` にIncoming Webhook URLを設定すると、在庫・未発送・売上の通知ツールが使えます。`dry_run` は既定trueで送信せず本文だけ確認できます。実際に送信するには `confirm: true` と `dry_run: false` の両方が必要です。
 - **多店舗**：`BASE_MCP_SHOPS` に店舗エイリアスをカンマ区切りで並べ、各トークンを `BASE_MCP_TOKEN_<エイリアス大文字>` に設定すると、`multi_shop_summary` で横断集計できます。診断では未設定店舗の件数だけが返ります（店舗名と値は出ません）。
 
 ## 安全のための約束事

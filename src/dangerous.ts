@@ -11,6 +11,7 @@
  *   verifyAuditChain() で検知できる。追記専用であり、既存行は書き換えない。
  */
 
+import { envFlag } from "./env.js";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 
@@ -132,7 +133,7 @@ export function dangerGate(
   confirmTargetId: string | undefined,
 ): string | null {
   const envName = DANGER_GROUP_ENV[group];
-  if (!writeEnabled || env[envName] !== "1") {
+  if (!writeEnabled || !envFlag(env[envName])) {
     return (
       `実行しませんでした。${DANGER_GROUP_LABEL[group]}は既定で無効です。` +
       `実行するには環境変数 BASE_MCP_ENABLE_WRITE=1 と ${envName}=1 の両方を設定してください。`

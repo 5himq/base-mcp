@@ -6,11 +6,11 @@ topics: ["mcp", "base", "ec", "typescript"]
 published: false
 ---
 
-> **状態：Hydrogen添削待ち・未公開。** v0.6.0時点の事実（base-mcp-jp、54ツール＋Prompts 8件、公式エンドポイント37件中37件実装、危険操作12件は既定無効、npm未公開）に基づく下書きです。npm未公開のため、現時点の導入はリポジトリのcloneとビルドによります。
+> **状態：Hydrogen添削待ち・未公開。** v0.10.0時点の事実（base-mcp-jp、61ツール＋Prompts 8件＋Resources 4件、公式エンドポイント37件中37件実装、テスト107件合格、危険操作12件は既定無効、npm公開済み）に基づく下書きです。
 
 # BASEのショップ運営をAIに頼める日本語MCPサーバーを作った
 
-ネットショップ作成サービス「BASE」の運営を、MCPクライアント上のAIから日本語で支援できるMCP（Model Context Protocol）サーバー「base-mcp-jp」を作りました。v0.6.0時点で54ツール＋Prompts 8件、公式エンドポイント37件中37件を実装しています。npmは未公開で、現時点の導入はリポジトリのcloneとビルドによります。
+ネットショップ作成サービス「BASE」の運営を、MCPクライアント上のAIから日本語で支援できるMCP（Model Context Protocol）サーバー「base-mcp-jp」を作りました。v0.10.0時点で61ツール＋Prompts 8件＋Resources 4件、公式エンドポイント37件中37件を実装し、テスト107件が合格しています。npmに公開済みで、`npx -y base-mcp-jp` で導入できます。
 
 - GitHub: https://github.com/5himq/base-mcp-jp
 - 非公式ツールです。BASE株式会社とは関係がありません。BASE API v2（β）を利用しています。
@@ -54,33 +54,22 @@ AIへの頼み方は日本語でそのままです。
 ## 導入
 
 1. BASE DevelopersでPersonal Access Tokenを発行します（`user.read` / `items.read` / `orders.read` 推奨）。
-2. npm未公開のため、リポジトリをcloneしてビルドします。
-
-```bash
-git clone https://github.com/5himq/base-mcp-jp.git
-cd base-mcp-jp
-npm install
-npm run build
-```
-
-3. MCPクライアントに、ビルドした `dist/index.js` をcommandとして登録します（パスはclone先に合わせて読み替えてください）。
+2. MCPクライアントに、npmパッケージをcommandとして登録します。
 
 ```json
 {
   "mcpServers": {
     "base": {
-      "command": "node",
-      "args": ["/path/to/base-mcp-jp/dist/index.js"],
+      "command": "npx",
+      "args": ["-y", "base-mcp-jp"],
       "env": { "BASE_ACCESS_TOKEN": "ここに発行したトークン" }
     }
   }
 }
 ```
 
-npm公開後は、公開済みパッケージを使う導入手順へこの記事を更新します。公開前にnpm経由で導入できる旨の案内はしません。
-
 ## 今後
 
-npm公開とMCPレジストリ登録を準備中です（いずれも未実施）。あわせて、検証用ショップでの実測と活用事例の掲載、公式仕様変更への追随を進めます。
+npm公開は完了し、公式MCPレジストリ登録を準備中です。あわせて、検証用ショップでの実測と活用事例の掲載、公式仕様変更への追随を進めます。
 
 フィードバックや要望はGitHub Issueへどうぞ。

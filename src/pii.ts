@@ -1,29 +1,33 @@
 /**
- * PII自動マスキングモード（#54、--mask-pii / BASE_MCP_MASK_PII=1）。
+ * PII自動マスキングモード（#54、--mask-pii / BASE_MCP_MASK_PII=1|true）。
  *
- * 既存の maskPersonalInfo（src/masking.ts）は注文データの既知キーだけを
- * 伏せる。本モードはそれより強く、全ツール出力に対して
- *  1. 個人情報らしいキーの拡張集合を伏せる
+ * 全ツール出力に対して
+ *  1. 個人情報らしいキーの拡張集合を伏せる（#88: 数値・配列・
+ *     キー大文字小文字・個人文脈での name / prefecture 等を含む）
  *  2. 自由文の中のメールアドレス・電話番号・郵便番号らしい文字列も伏せる
- * BASE_MCP_UNMASK=1 があっても本モードが優先される（解除不可）。
- * 画面共有・録画・ログ保存時に使う想定。
+ * BASE_MCP_UNMASK があっても本モードが優先される（解除不可）。
+ * 商品名・カテゴリ名など個人文脈外の name は伏せない。
  */
+import { createHmac, randomBytes } from "node:crypto";
+import { envFlag } from "./env.js";
 
 const PII_KEYS = new Set([
-  // 既存マスキング対象
   "mail_address", "tel", "zip_code", "address", "address2",
   "first", "last", "first_kana", "last_kana", "remark",
-  // 拡張: 氏名・連絡先・住所の別表記
   "customer_name", "buyer_name", "full_name", "name_kana",
   "email", "e_mail", "mail", "phone", "phone_number", "mobile", "telephone",
   "postal_code", "zip", "prefecture", "city", "town", "street",
   "shipping_address", "billing_address", "recipient", "recipient_name",
 ]);
 
+const CONTEXT_KEYS = new Set(["name", "country"]);
+const CONTEXT_ROOTS = new Set([
+  "customer", "recipient", "buyer", "purchaser", "orderer",
+  "shipping", "billing", "delivery_address", "customer_address",
+]);
+
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-// 日本の電話番号: ハイフン区切り、または携帯11桁の連続数字
 const PHONE_RE = /\b0\d{1,4}-\d{1,4}-\d{3,4}\b|\b0[789]0\d{8}\b/g;
-// 郵便番号 123-4567（前後が数字でないもの）
 const POSTAL_RE = /(?<!\d)\d{3}-\d{4}(?!\d)/g;
 
 /** 自由文中のPIIらしい文字列を伏せる。 */
@@ -34,25 +38,53 @@ export function scrubPiiText(text: string): string {
     .replace(POSTAL_RE, "***-****");
 }
 
-/** 全出力向けの深いマスキング。元のオブジェクトは変更しない。 */
-export function maskPiiDeep<T>(value: T): T {
-  if (typeof value === "string") return scrubPiiText(value) as T;
-  if (Array.isArray(value)) return value.map((v) => maskPiiDeep(v)) as T;
+function normalizeKey(key: string): string {
+  return key.trim().toLowerCase().replace(/-/g, "_");
+}
+
+function maskPiiValue(v: unknown): unknown {
+  if (typeof v === "string") return v.length > 0 ? "***" : v;
+  if (typeof v === "number" || typeof v === "boolean") return "***";
+  if (Array.isArray(v)) return v.map((x) => maskPiiValue(x));
+  if (v !== null && typeof v === "object") return maskPiiInner(v, true);
+  return v;
+}
+
+function maskPiiInner(value: unknown, inPersonalContext: boolean): unknown {
+  if (typeof value === "string") return scrubPiiText(value);
+  if (Array.isArray(value)) return value.map((v) => maskPiiInner(v, inPersonalContext));
   if (value !== null && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (PII_KEYS.has(k) && typeof v === "string" && v.length > 0) {
-        out[k] = "***";
+      const nk = normalizeKey(k);
+      if (PII_KEYS.has(nk) || (inPersonalContext && CONTEXT_KEYS.has(nk))) {
+        out[k] = maskPiiValue(v);
       } else {
-        out[k] = maskPiiDeep(v);
+        out[k] = maskPiiInner(v, inPersonalContext || CONTEXT_ROOTS.has(nk));
       }
     }
-    return out as T;
+    return out;
   }
   return value;
 }
 
-/** --mask-pii / BASE_MCP_MASK_PII=1 の判定。 */
+/** 全出力向けの深いマスキング。元のオブジェクトは変更しない。 */
+export function maskPiiDeep<T>(value: T): T {
+  return maskPiiInner(value, false) as T;
+}
+
+/** --mask-pii / BASE_MCP_MASK_PII=1|true の判定。 */
 export function isMaskPiiMode(argv: string[], env: Record<string, string | undefined>): boolean {
-  return argv.includes("--mask-pii") || env.BASE_MCP_MASK_PII === "1";
+  return argv.includes("--mask-pii") || envFlag(env.BASE_MCP_MASK_PII);
+}
+
+/**
+ * 顧客ハッシュ（#89）。プロセス起動時に生成したランダム塩で HMAC するため、
+ * メールアドレスの辞書攻撃で逆引きできない。同一プロセス内では安定し、
+ * リピーター集計は成立する。プロセスを跨ぐと値は変わる（永続IDではない）。
+ */
+const PROCESS_SALT = randomBytes(32);
+
+export function customerHash(mail: string, salt: Buffer = PROCESS_SALT): string {
+  return createHmac("sha256", salt).update(mail.trim().toLowerCase()).digest("hex").slice(0, 12);
 }

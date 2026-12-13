@@ -8,12 +8,13 @@
  *   危険操作のグループ別フラグ等）はモックでもそのまま維持する。
  *   実行してもモック応答が返るだけで、実APIには一切接続しない。
  */
+import { envFlag } from "./env.js";
 import { BaseClient } from "./client.js";
 
 export const MOCK_SHOP_NAME = "モックショップ（実データではありません）";
 
 export function isMockMode(argv: string[], env: NodeJS.ProcessEnv): boolean {
-  return argv.includes("--mock") || env.BASE_MCP_MOCK === "1";
+  return argv.includes("--mock") || envFlag(env.BASE_MCP_MOCK);
 }
 
 const mockItems = [

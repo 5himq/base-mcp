@@ -211,7 +211,7 @@ describe("#49 --mockモード", () => {
   it("実際に --mock で起動して stdio で応答する（トークン環境変数なし）", async () => {
     const env = { ...process.env };
     delete env.BASE_ACCESS_TOKEN;
-    const child = spawn("npx", ["tsx", "src/index.ts", "--mock"], {
+    const child = spawn(process.execPath, ["dist/index.js", "--mock"], { // #94: dist起動（pretestでbuild済み）
       cwd: new URL("..", import.meta.url).pathname, env, stdio: ["pipe", "pipe", "pipe"],
     });
     try {
@@ -240,7 +240,7 @@ describe("#49 --mockモード", () => {
     } finally {
       child.kill();
     }
-  }, 30_000);
+  }, 15_000);
 });
 
 describe("#50 マルチショッププロファイル", () => {

@@ -9,11 +9,13 @@
  *
  * スケジュール記法:
  * - "interval:30m" / "interval:6h"  一定間隔
- * - "daily:09:00"                  毎日指定時刻（ローカル時刻）
+ * - "daily:09:00"                  毎日指定時刻（JST、#96）
  * - "weekly:mon:09:00"             毎週指定曜日・時刻
  */
 
 import type { BaseClient } from "./client.js";
+import { jstDate } from "./analysis.js";
+import { jstToday } from "./dates.js";
 
 /** 自律実行を許可するタスク（読み取り・集計・通知のみ）。 */
 export const SCHEDULABLE_TASKS = ["low_stock_check", "undispatched_check", "daily_sales_summary"] as const;
@@ -52,7 +54,11 @@ export function parseSchedule(schedule: string): { kind: "interval"; minutes: nu
   throw new Error(`未知のスケジュール記法です: ${schedule}（interval:30m / daily:09:00 / weekly:mon:09:00）`);
 }
 
-/** 次回実行時刻を返す。intervalは前回実行（なければ現在）起点。 */
+/**
+ * 次回実行時刻を返す。intervalは前回実行（なければ現在）起点。
+ * daily / weekly の時刻・曜日は JST で判定する（#96、実行環境のTZに依存しない）。
+ * 日本に夏時間はないため UTC+9 固定で換算できる。
+ */
 export function nextRunAt(schedule: string, from: Date, lastRun?: Date): Date {
   const parsed = parseSchedule(schedule);
   if (parsed.kind === "interval") {
@@ -60,17 +66,21 @@ export function nextRunAt(schedule: string, from: Date, lastRun?: Date): Date {
     const next = new Date(base.getTime() + parsed.minutes * 60_000);
     return next > from ? next : new Date(from.getTime() + parsed.minutes * 60_000);
   }
-  const candidate = new Date(from);
-  candidate.setHours(parsed.hh, parsed.mm, 0, 0);
+  const JST_MS = 9 * 60 * 60 * 1000;
+  const jstNow = new Date(from.getTime() + JST_MS);
+  // JSTの当日 hh:mm をUTC時刻へ換算する
+  const candidateAt = (addDays: number) => new Date(Date.UTC(
+    jstNow.getUTCFullYear(), jstNow.getUTCMonth(), jstNow.getUTCDate() + addDays,
+    parsed.hh, parsed.mm, 0, 0,
+  ) - JST_MS);
   if (parsed.kind === "daily") {
-    if (candidate <= from) candidate.setDate(candidate.getDate() + 1);
-    return candidate;
+    const candidate = candidateAt(0);
+    return candidate > from ? candidate : candidateAt(1);
   }
-  // weekly
-  let add = (parsed.dow - from.getDay() + 7) % 7;
-  if (add === 0 && candidate <= from) add = 7;
-  candidate.setDate(candidate.getDate() + add);
-  return candidate;
+  // weekly（曜日もJST）
+  let add = (parsed.dow - jstNow.getUTCDay() + 7) % 7;
+  if (add === 0 && candidateAt(0) <= from) add = 7;
+  return candidateAt(add);
 }
 
 /** 設定JSONを検証してジョブ一覧にする。書き込み系タスクは拒否する。 */
@@ -111,8 +121,9 @@ export async function runScheduledJob(client: BaseClient, job: ScheduleJob, now 
     const undispatched = orders.filter((o) => o.status === "ordered" || o.status === "paid").length;
     return { ...base, summary: `未発送の注文が${undispatched}件あります（直近200件中）`, detail: { undispatched, checked: orders.length } };
   }
-  const today = now.toISOString().slice(0, 10);
-  const todays = orders.filter((o) => (o.ordered_at ?? "").startsWith(today) && o.status !== "cancelled");
+  // 本日判定はJST日付で行う（#96）。ordered_at のUTC日付と混同しない。
+  const today = jstToday(now);
+  const todays = orders.filter((o) => o.ordered_at && jstDate(o.ordered_at) === today && o.status !== "cancelled");
   const total = todays.reduce((sum, o) => sum + (o.total ?? 0), 0);
   return { ...base, summary: `本日の売上は${todays.length}件・合計${total}円です`, detail: { orders: todays.length, total } };
 }

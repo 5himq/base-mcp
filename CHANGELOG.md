@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.0 (2026-12-13)
+- 安全性・信頼性の改善候補82〜100を番号順に実装（docs/limit-loop.md）
+- プロファイル競合防止：呼び出し開始時にclient/profileを固定し、危険操作は実行直前に再照合して切替があれば中止
+- 非冪等書き込みの自動再試行を禁止（再試行はGETと注文検索のみ、書き込み失敗は結果不明を明示）。API/Webhook送信タイムアウト、Retry-After上限60秒＋HTTP-date対応、非JSON応答のエラー化
+- shop_overviewの注文取得をPOST /api/orders/searchへ修正し失敗を握り潰さない（取得上限を注記）。Resources/get_shopへマスキング・インジェクション防御を適用し、get_shopのメールは既定非表示
+- notify_*はconfirm必須・dry_run既定trueにし、メンション無効化・長文分割・Webhook URLのhttps＋公式ホスト限定を追加
+- マスキング強化（数値・配列・キー大文字小文字・name/prefecture等の個人文脈）、顧客ハッシュにプロセス内ランダム塩HMAC、エラー文・オブジェクトキーのインジェクション走査とexcerpt再掲廃止
+- 未知CLI引数はfail-closed、環境変数フラグはtrue/1両対応、--version追加。DELETE後キャッシュ無効化とキャッシュ件数上限、日付引数の実在日付・期間検証、スケジューラのJST判定
+- integration-test修正（orders/search・タイムアウト・本文検証・明示スキップ）、stdio起動テストをdist起動へ高速化、docs整合性チェック scripts/check-docs.mjs、SECURITY.md/CONTRIBUTING.md追加、server.jsonメタデータ完成（websiteUrl・環境変数全件、description100文字以内）
+- 計64ツール＋Prompts8件＋Resources4件（ツール数変更なし）。npm公開済み、Node.js 20以上
+
 ## 0.11.0 (2026-12-13)
 - 外部評価の改善指摘71〜81を取り込み：TTLキャッシュ（注文は鮮度優先で無効）、指数バックオフ＋ジッター、list_itemsのfields選択、差分返却、一括部分成功の明示、インジェクション誤検出/見逃しコーパステスト、実API統合テスト（読み取りのみ・opt-in）
 - 新ツール3件：recommend_tools（自動選択補助）、server_metrics（可観測性）、shop_overview（統合実行）。新規ツールは{ok,data,meta}統一形式

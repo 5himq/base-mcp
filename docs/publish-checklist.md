@@ -51,3 +51,10 @@
 - [ ] READMEのツール表・安全設計が現行仕様と一致
 - [ ] トークン・個人情報がリポジトリに含まれていない
 - [ ] 他サービス名を公開物に出していない
+
+## 6. 公式MCPレジストリ登録・確定手順（2026-12-13 npm公開完了後）
+
+- npm `base-mcp-jp` latest 0.10.0 公開済み。レジストリ未登録（registry API検索0件、2026-12-13確認）。
+- server.json（name `io.github.5himq/base-mcp-jp`、version 0.10.0、npm identifier `base-mcp-jp`）と package.json mcpName 一致確認済み。
+- mcp-publisher CLIは未導入。公式リポジトリ modelcontextprotocol/registry の最新リリース（v1.8.26確認）からバイナリ取得可。
+- 手順: mcp-publisher導入 → `mcp-publisher login github`（GitHub認証はしま本人操作、namespace io.github.5himq/）→ リポジトリ直下で `mcp-publisher publish` → registry APIで掲載確認。

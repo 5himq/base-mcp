@@ -10,6 +10,8 @@
  * マルチショップの店舗プロファイル（#50、src/profiles.ts）とは別物。
  */
 
+import { envFlag } from "./env.js";
+
 export const TOOL_PROFILES = ["all", "readonly", "catalog", "orders", "analytics", "marketing"] as const;
 export type ToolProfile = (typeof TOOL_PROFILES)[number];
 
@@ -78,7 +80,7 @@ export function resolveToolProfile(
     );
   }
   const readonly =
-    profile === "readonly" || argv.includes("--readonly") || env.BASE_MCP_READONLY === "1";
+    profile === "readonly" || argv.includes("--readonly") || envFlag(env.BASE_MCP_READONLY);
   return { profile, readonly };
 }
 

@@ -203,7 +203,7 @@ base-mcp-jp と他分野のMCPを組み合わせる運用レシピをまとめ�
 base-mcp-jp には、Webhook へ直接通知するツール
 （`notify_low_stock` / `notify_undispatched` / `notify_daily_sales`）が
 あります。これらは環境変数 `BASE_MCP_WEBHOOK_URL` の宛先へ送る仕組みで、
-`dry_run: true` を付けると送信せず本文だけ確認できます。
+`dry_run` は既定trueで送信せず本文だけ確認できます。実際に送信するには `confirm: true` と `dry_run: false` の両方が必要です。
 通知系MCP（チャット・メール・タスク管理系）と組み合わせる場合は、
 通知文の生成までを base-mcp-jp が担い、配信先の振り分けや
 タスク化を連携先に任せる形が基本です。
