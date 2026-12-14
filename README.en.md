@@ -1,5 +1,10 @@
 # base-mcp-jp — Manage your BASE shop by talking to an AI
 
+[![npm](https://img.shields.io/npm/v/base-mcp-jp)](https://www.npmjs.com/package/base-mcp-jp)
+[![CI](https://github.com/5himq/base-mcp-jp/actions/workflows/ci.yml/badge.svg)](https://github.com/5himq/base-mcp-jp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Node.js 20+](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org/)
+
 **v0.0.75 · 138 tools + up to 8 prompts + up to 3 resources + 1 template · published on npm · free (MIT)**
 
 Opening the admin screen, counting unshipped orders, eyeballing stock, adding up sales on a calculator — this tool replaces that routine with one sentence to an AI.
@@ -13,6 +18,21 @@ An MCP (Model Context Protocol) server that lets you manage a shop on BASE, the 
 1. **The full official API, and then some**: all 37 official BASE API endpoints are implemented, plus the operational work the API does not cover — sales aggregation, unshipped-order aging, product-page health checks, reorder candidates, price estimates — computed locally, for 138 tools in total. One `shop_overview` call returns your shop, low stock, unshipped orders, and recent sales together.
 2. **Guarded by default**: the recommended `--readonly` configuration does not expose write tools at all; without it, writes still stay off until you explicitly enable them. Customer names, addresses, phone numbers, and emails are masked by default, and deletion, visibility toggles, dispatch, and cancellation are disabled until you explicitly enable them — and even then they require confirmation plus exact re-entry of the target ID. The biggest worry, "will the AI delete or publish something on its own?", is answered by the defaults.
 3. **Clear prerequisites**: you need a BASE shop, an AI that supports MCP, Node.js 20 or later, and a Personal Access Token. No OAuth app application is required; generate the config for your client and add it to your existing settings (remove the `_note`, replace the token placeholder, merge rather than overwrite, and back up first; the config format differs by client). This server sends the token only to the BASE API origin (except a localhost mock override for development). It is stored in plaintext in your config file, and client sync or an external execution environment makes that environment its home too. Summaries of shop and order data that the AI reads do go to your chosen AI service, so check that service's data policy too. A mock mode lets you try it with no token at all.
+
+**Verified against the real API.** All 37 official API endpoints are implemented, and 29 of them were confirmed working against a real shop with a live token, including write and delete operations. The remaining 8 are order-related and are honestly marked unverified, since they need a real order to test. It is also listed on the official MCP registry. Details: [docs/verification-log.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/verification-log.md) (Japanese).
+
+**Try it in 30 seconds (no token):** register this in your AI client and ask "how is my shop doing?" to see it work on mock data.
+
+```json
+{
+  "mcpServers": {
+    "base-mcp-jp": {
+      "command": "npx",
+      "args": ["-y", "--ignore-scripts", "base-mcp-jp", "--mock", "--readonly"]
+    }
+  }
+}
+```
 
 It is built for everyone from doujin (self-published) and creator shops to multi-shop operations: pre-event stock checks, catching unshipped orders before they slip, best sellers vs. dead stock, announcement drafts — replace the many admin screens with a conversation.
 
@@ -295,8 +315,8 @@ node dist/index.js --mock   # fictional data, no token (connect from an MCP clie
 
 ## Verification limits
 
-- Tests are mock-based. Real-API verification, done on 2026-12-13 (as of v0.0.7) against our own test shop with 1 test item, 0 orders, and 0 categories, covers 8 of 10 read endpoints (connection and response shape); the other 2 read endpoints are not verified on a real shop, and the primary record does not retain which endpoints they are, so we do not claim a per-endpoint breakdown (see [docs/verification-log.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/verification-log.md) (Japanese)). It does not cover every tool over MCP, nor customer-data masking on real order data.
-- Writes and dangerous operations (delete, visibility toggle, dispatch, cancel) have not been executed on a real shop. Dangerous operations are off by default and require target-ID re-entry plus preview, but they are not real-shop verified.
+- Tests are mock-based. Real-API verification, done on 2026-12-14 against our own private test shop (initially 1 test item, 0 orders, and 0 categories), executed 29 of 37 endpoints with a real token and confirmed successful responses for all of them (9 read, 14 safe-write, and 6 dangerous-operation endpoints; writes, deletes, and the visibility toggle targeted only self-created verification entities, which were deleted afterwards to restore the initial state). Order detail was verified only up to the 404 error shape for a nonexistent key, and the other 7 order-write endpoints are not verified because the shop has no orders (see [docs/verification-log.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/verification-log.md) (Japanese)). It does not cover every tool over MCP, nor customer-data masking on real order data.
+- Dangerous operations are off by default and require target-ID re-entry plus preview. Order-related dangerous operations such as dispatch and cancel are not verified, because there are no real orders to test against.
 - Start with a read-scope token plus `--readonly`. The token is stored in plaintext in your client config; never share or commit that file.
 
 - CI verification covers only the latest Node.js 22.x (development/tests), the development Node floor (the `.nvmrc` value; build, typecheck, and tests), and the latest Node.js 20.x (runtime smoke and tarball installation; not the exact 20.0.0 floor, and not building/testing on Node.js 20) on Ubuntu (Linux). The Windows guidance (the generated `cmd /c npx ...` form and the skipped token-file permission check) follows the generated format and specification; CI verification on real Windows/macOS machines and on Node.js 24/26 has not been done.
