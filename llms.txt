@@ -19,7 +19,7 @@
 - このファイル（llms.txt）: https://5himq.github.io/base-mcp-jp/llms.txt
 - 質問・不具合報告: https://github.com/5himq/base-mcp-jp/issues
 - 定期レポート: `npx -y --ignore-scripts --package base-mcp-jp@0.0.75 base-mcp-jp-daily-report [--dry-run] [--days 7]`（同梱 `scripts/daily-report.mjs`、cron/GitHub Actions用。defaultプロファイルの1店舗のみで（`default=` で別envを定義した場合はその店舗）多店舗集計には対応しない。手順は [docs/scheduled-report.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/docs/scheduled-report.md)）
-- 配布状態: 正規の導入経路はnpm。公式MCPレジストリ向け server.json は同梱しているが掲載は準備中。.mcpb版は manifest.json と作成手順を用意しv0.0.49で実パック検証済みだが（実測版数は docs/mcpb-and-mock.md）、完成ファイルの配布はまだ行っておらず、ホストアプリ実機は未検証。利用者へはnpm経由を案内すること。
+- 配布状態: 正規の導入経路はnpm。公式MCPレジストリにも掲載済み（server.json 同梱）。.mcpb版は manifest.json と作成手順を用意しv0.0.49で実パック検証済みだが（実測版数は docs/mcpb-and-mock.md）、完成ファイルの配布はまだ行っておらず、ホストアプリ実機は未検証。利用者へはnpm経由を案内すること。
 - 文書リンクの方針: このファイルとREADMEから辿る文書はGitHub main（最新）へのリンク。ただし docs/tools.md と docs/setup-guide.md はnpm tarballにも同梱され、同梱版は導入版と一致する。版数を固定して導入した利用者には、文書が手元の版より新しい場合があることを伝え、手元の版数はAIの設定の引数の版数表記（`base-mcp-jp@<版数>`）で確認させること。版数なしの `npx -y --ignore-scripts base-mcp-jp --version` は最新版の表示であり手元の版数ではないため、実行ファイルの確認は固定した版数を付けた `npx -y --ignore-scripts base-mcp-jp@<設定の版数> --version` で行わせ、CHANGELOGでその版の変更内容を確認させること。
 - 版数の固定: 版数なしの `npx -y --ignore-scripts base-mcp-jp` と `--print-config` の生成結果は起動のたびに最新版を取得する。固定する場合は `base-mcp-jp@0.0.75` のように版数付きにし、更新時に手で上げる。ただし固定できるのは本パッケージの版数で、依存パッケージは導入時に互換範囲で解決される（lockfileはtarballに同梱しない）。定期レポートのGitHub Actions例は版数固定が既定。
 
@@ -58,14 +58,14 @@
 - [サポート案内 SUPPORT.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/SUPPORT.md): 質問・不具合報告の前に確認すること
 - [ライセンス LICENSE](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/LICENSE)
 - [定期レポートのGitHub Actions例](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/docs/examples/github-actions-daily-report.yml): 版数固定の無人実行例
-- [公式MCPレジストリ用 server.json](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/server.json): 環境変数宣言と読み取り専用既定（掲載は準備中）
+- [公式MCPレジストリ用 server.json](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/server.json): 環境変数宣言と読み取り専用既定（掲載済み）
 - [.mcpb用 manifest.json](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/manifest.json): 読み取り専用固定・トークン必須
 - BASE Developers（トークン発行）: https://developers.thebase.com
 - BASE API公式リファレンス: https://apiv2.thebase.com/docs/reference/
 
 ## 検証の限界（正直な申告）
 
-テストはモック中心。実APIの実測は、2026-12-13（v0.0.7時点）に自前の検証用ショップ（テスト商品1件・注文0件・カテゴリ0件）に対して行った、読み取り系10エンドポイント中8件の接続と応答形状の確認まで（読み取り系の残り2件は未実測。エンドポイント別の内訳は一次記録に残っていないため特定して主張しない。記録は [docs/verification-log.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/docs/verification-log.md)）。MCP経由の全ツール呼び出しや注文者情報マスキングの実データ確認は含まない。書き込みと危険操作は実ショップで実行していない。初めて使う場合は読み取りスコープだけのトークン＋`--readonly` から始めること。
+テストはモック中心。実APIの実測は、2026-12-14に自前の検証用ショップ（非公開、初期状態はテスト商品1件・注文0件・カテゴリ0件）に対して全37エンドポイント中29件を実トークンで実行し全て正常応答を確認（読み取り9件・安全な書き込み14件・危険操作6件。書き込みと削除・公開切替は自作の検証用エンティティのみが対象で、最後に削除して初期状態へ復元）。注文詳細1件は404エラー応答形状の確認まで、注文系書き込みの残り7件は注文が無いため未実測。記録は [docs/verification-log.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/docs/verification-log.md)。MCP経由の全ツール呼び出しや注文者情報マスキングの実データ確認は含まない。初めて使う場合は読み取りスコープだけのトークン＋`--readonly` から始めること。
 
 ## Optional
 
