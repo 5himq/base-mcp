@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.5himq/base-mcp-jp",
   "title": "BASE MCP (Japanese)",
-  "description": "Japanese MCP server for BASE shops: items, stock, orders, sales, reports. All 37 official endpoints.",
-  "version": "0.0.40",
+  "description": "BASEショップを、MCPに対応したAIならどれでも日本語で頼める非公式MCPサーバー（138ツール）。在庫・未発送・売上集計、書き込み既定無効・読み取り専用設定推奨・マスキング付き。",
+  "version": "0.0.75",
   "websiteUrl": "https://5himq.github.io/base-mcp-jp/",
   "repository": {
     "source": "github",
@@ -13,137 +13,59 @@
     {
       "environmentVariables": [
         {
-          "description": "BASE Personal Access Token (user.read / items.read / orders.read recommended)",
+          "description": "レジストリ経由の導入では必須です（秘密情報。未設定では起動しません）。例外は手動設定の場合のみで、BASE_ACCESS_TOKEN_FILE・--mock・BASE_MCP_PROFILES の default=<店舗別トークンの環境変数名> を使う場合はこの変数なしで起動できますが、レジストリUIでは必須入力を省略できないため、その場合はレジストリ経由ではなくクライアント設定へ手動で追加してください。BASE_MCP_PROFILES と店舗別トークン変数（BASE_MCP_TOKEN_<ALIAS>）は未宣言（not declared）でレジストリUIからは設定できず、多店舗利用時はクライアント設定へ手動（manually）で追加してください。 / Required (secret) for registry installs and required to start; the server does not start when it is unset. Exceptions apply to manual config only: BASE_ACCESS_TOKEN_FILE, --mock, or default=<per-shop token env> in BASE_MCP_PROFILES can start without it, but the registry UI cannot skip this required field, so use manual client config for those cases. BASE_MCP_PROFILES and per-shop token variables (BASE_MCP_TOKEN_<ALIAS>) are not declared and cannot be set from the registry UI; add them manually in your client config for multi-shop use.",
           "isRequired": true,
           "isSecret": true,
           "name": "BASE_ACCESS_TOKEN"
         },
         {
-          "description": "Set to 1 or true to enable write tools (each also needs confirm=true, dry-run by default)",
+          "description": "1またはtrue（または--mask-pii）で、全ツール出力の個人情報を伏せます（秘密情報ではありません）。 / Set to 1 or true (or --mask-pii) to mask personal data in all tool output (not a secret).",
           "isRequired": false,
-          "name": "BASE_MCP_ENABLE_WRITE"
+          "name": "BASE_MCP_MASK_PII",
+          "isSecret": false
         },
         {
-          "description": "Set to 1 or true (with BASE_MCP_ENABLE_WRITE) to enable delete tools; each also needs confirm=true and confirm_target_id",
+          "description": "1またはtrue（または--readonly）で読み取り専用ツールだけを登録します（書き込み・通知・店舗切替・キャッシュ消去ツールは出ません。秘密情報ではありません）。 / Set to 1 or true (or --readonly) to register read-only tools only (write, notify, shop-switch, and cache-clearing tools are not registered; not a secret). ただしレジストリ既定引数に --readonly が含まれるため、この変数を0/falseにしても読み取り専用は解除されません（解除するにはクライアント設定から --readonly 引数自体を外してください）。 / Note: the registry default arguments include --readonly, so setting this variable to 0/false does not disable read-only mode; remove the --readonly argument itself from your client config to disable it.",
           "isRequired": false,
-          "name": "BASE_MCP_ENABLE_DELETE"
+          "name": "BASE_MCP_READONLY",
+          "isSecret": false
         },
         {
-          "description": "Set to 1 or true (with BASE_MCP_ENABLE_WRITE) to enable item visibility toggling",
+          "description": "ツールプロファイル: all / readonly / catalog / orders / analytics / marketing（秘密情報ではありません）。 / Tool profile: all / readonly / catalog / orders / analytics / marketing (not a secret).",
           "isRequired": false,
-          "name": "BASE_MCP_ENABLE_PUBLISH"
+          "name": "BASE_MCP_TOOL_PROFILE",
+          "isSecret": false
         },
         {
-          "description": "Set to 1 or true (with BASE_MCP_ENABLE_WRITE) to enable order dispatch and cancellation",
+          "description": "既定店舗トークンを書いたファイルのパス（BASE_ACCESS_TOKENが未設定・空の場合のみ使用。パス自体は秘密情報ではありませんが、ファイル内容は秘密のため権限0600にしてください。既定店舗専用で店舗別トークンには使えません）。 / Path to a file containing the default shop token (used only when BASE_ACCESS_TOKEN is unset or empty; the path itself is not secret but the file content is, so keep permissions 0600; default shop only, not per-shop tokens).",
           "isRequired": false,
-          "name": "BASE_MCP_ENABLE_DISPATCH_CANCEL"
-        },
-        {
-          "description": "Set to 1 or true (with BASE_MCP_ENABLE_WRITE) to enable order amount/email/shipping-address/delivery-datetime updates",
-          "isRequired": false,
-          "name": "BASE_MCP_ENABLE_ORDER_PERSONAL_UPDATE"
-        },
-        {
-          "description": "Set to 1 or true to allow include_personal_info=true to return unmasked personal data (masked by default)",
-          "isRequired": false,
-          "name": "BASE_MCP_UNMASK"
-        },
-        {
-          "description": "Slack (hooks.slack.com) or Discord (discord.com/api/webhooks) incoming webhook URL for notify_* tools",
-          "isRequired": false,
-          "isSecret": true,
-          "name": "BASE_MCP_WEBHOOK_URL"
-        },
-        {
-          "description": "Optional HMAC secret for the local webhook receiver (--webhook-receiver)",
-          "isRequired": false,
-          "isSecret": true,
-          "name": "BASE_MCP_WEBHOOK_SECRET"
-        },
-        {
-          "description": "Comma-separated shop aliases for multi-shop profiles; tokens in BASE_MCP_TOKEN_<ALIAS>",
-          "isRequired": false,
-          "name": "BASE_MCP_SHOPS"
-        },
-        {
-          "description": "Shop profiles as name=TOKEN_ENV pairs, comma-separated (takes precedence over BASE_MCP_SHOPS)",
-          "isRequired": false,
-          "name": "BASE_MCP_PROFILES"
-        },
-        {
-          "description": "Optional file path for dangerous-operation audit log (hash-chained; no personal data). Defaults to stderr",
-          "isRequired": false,
-          "name": "BASE_MCP_AUDIT_LOG"
-        },
-        {
-          "description": "Set to 0 or false to disable the TTL response cache",
-          "isRequired": false,
-          "name": "BASE_MCP_CACHE"
-        },
-        {
-          "description": "Set to 1 or true to disable Elicitation confirmation for dangerous operations",
-          "isRequired": false,
-          "name": "BASE_MCP_DISABLE_ELICITATION"
-        },
-        {
-          "description": "Set to 1 or true (or --mask-pii) to mask personal data in all tool output",
-          "isRequired": false,
-          "name": "BASE_MCP_MASK_PII"
-        },
-        {
-          "description": "Set to 1 or true (or --mock) to run with fictional mock data, no token or API access",
-          "isRequired": false,
-          "name": "BASE_MCP_MOCK"
-        },
-        {
-          "description": "Set to 1 or true (or --readonly) to register read-only tools only",
-          "isRequired": false,
-          "name": "BASE_MCP_READONLY"
-        },
-        {
-          "description": "Tool profile: all / readonly / catalog / orders / analytics / marketing",
-          "isRequired": false,
-          "name": "BASE_MCP_TOOL_PROFILE"
-        },
-        {
-          "description": "Path to scheduler config JSON (read-only scheduled checks, JST)",
-          "isRequired": false,
-          "name": "BASE_MCP_SCHEDULE_FILE"
-        },
-        {
-          "description": "Override BASE API base URL (for testing; default https://apiv2.thebase.com)",
-          "isRequired": false,
-          "name": "BASE_API_BASE_URL"
-        },
-        {
-          "description": "Comma-separated item IDs that write/dangerous tools must never modify",
-          "isRequired": false,
-          "name": "BASE_MCP_PROTECTED_ITEM_IDS"
-        },
-        {
-          "description": "Maximum confirmed write executions per server process (runaway protection)",
-          "isRequired": false,
-          "name": "BASE_MCP_MAX_WRITES_PER_SESSION"
-        },
-        {
           "name": "BASE_ACCESS_TOKEN_FILE",
-          "description": "Path to a file containing the BASE Personal Access Token"
-        },
-        {
-          "name": "BASE_MCP_MAX_RESULT_CHARS",
-          "description": "Maximum characters per tool result (1000-1000000)"
-        },
-        {
-          "name": "BASE_MCP_PROTECTED_CATEGORY_IDS",
-          "description": "Comma-separated category IDs protected from writes"
+          "isSecret": false
         }
       ],
       "identifier": "base-mcp-jp",
+      "runtimeHint": "npx",
       "registryType": "npm",
       "transport": {
         "type": "stdio"
       },
-      "version": "0.0.40"
+      "version": "0.0.75",
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "--readonly",
+          "description": "既定で読み取り専用ツールのみ（138件中100件。書き込み・通知・店舗切替・キャッシュ消去ツールは出ません）。書き込みを使う場合は外してください（有効化フラグと確認は別途必要です）。レジストリは版数固定で配布するため、更新は手動で版数を上げてください（修正は最新版にのみ行います）。--profile=<名前> や --mask-pii 等の任意フラグは未宣言（not declared）のため、必要な場合はクライアント設定へ手動（manually）で追加してください。 / Read-only tools only by default (100 of 138 tools; write, notify, shop-switch, and cache-clearing tools are not registered). Remove to enable write tools (still gated by opt-in flags and confirmation). The registry installs the pinned package version, so update the version manually (fixes are made only in the latest release). Optional flags such as --profile=<name> and --mask-pii are not declared; add them manually in your client config if needed."
+        }
+      ]
+    }
+  ],
+  "icons": [
+    {
+      "src": "https://5himq.github.io/base-mcp-jp/icon.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "512x512"
+      ]
     }
   ]
 }

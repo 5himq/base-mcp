@@ -304,8 +304,8 @@ describe("#50 マルチショッププロファイル", () => {
     process.env.BASE_MCP_TOKEN_SUB = "sub-secret-token";
     const mcp = await connect(createServer(mockBaseClient(), { clientFactory: (t) => mockBaseClient([], t) }));
     const { data } = await callTool(mcp, "multi_shop_summary");
-    expect(data.shop_count).toBe(1);
-    expect(data.shops[0].alias).toBe("sub");
+    expect(data.shop_count).toBe(2); // #578 暗黙defaultも含む
+    expect(data.shops.map((x:any)=>x.alias)).toContain("sub");
     expect(data.active_profile).toBe("default");
   });
 });

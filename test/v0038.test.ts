@@ -12,7 +12,7 @@ import {defaultAuditLog,verifyAuditChain} from "../src/dangerous.js";
 import {classifyWebhookUrl,neutralizeMentions} from "../src/webhook.js";
 import {guardOutput} from "../src/injection.js";
 describe("v0.0.38 候補361-372",()=>{
- it("361 過去期間の季節見込みが0にならない",()=>{const o=[10000,20000,30000].map((t,i)=>({unique_key:"K"+i,status:"ordered",ordered_at:`2025-0${i+1}-10T00:00:00Z`,amounts:{total:t}})) as any;expect(analyzeSeasonality(o).next_month_simple_estimate).toBe(20000);});
+ it("361 過去期間の季節見込みが0にならない",()=>{const o=[10000,20000,30000].map((t,i)=>({unique_key:"K"+i,status:"ordered",ordered_at:`2025-0${i+1}-10T00:00:00Z`,amounts:{total:t}})) as any;expect(analyzeSeasonality(o,{from:"2025-01-01",to:"2025-03-31"}).next_month_simple_estimate).toBe(20000);}); // #479
  it("362 発送チェックリスト古い順+shown",()=>{const o=Array.from({length:60},(_,i)=>({unique_key:"K"+i,ordered_at:`2026-01-${String(60-i).padStart(2,"0")}T00:00:00Z`,status:"ordered"})).reverse();const r=dispatchChecklist(o as any);expect(r.count).toBe(60);expect(r.shown).toBe(50);expect(r.orders[0].ordered_at<r.orders[49].ordered_at).toBe(true);});
  it("363 価格階段の逆転段なし",()=>{const r=priceLadderPlan([{price:1000,visible:true},{price:1000,visible:true}]);for(const t of r.tiers)if(t.up_to_yen!==null)expect(t.from_yen).toBeLessThanOrEqual(t.up_to_yen);});
  it("364 目録ハッシュが説明変更を検知",()=>{const a=catalogBackupManifest([{id:1,name:"A",price:100,stock:1,visible:true,detail:"x"}]);const b=catalogBackupManifest([{id:1,name:"A",price:100,stock:1,visible:true,detail:"y"}]);expect(a.root_sha256).not.toBe(b.root_sha256);expect(a.hash_version).toBe(2);});

@@ -1,8 +1,8 @@
 # base-mcp-jp
 
-> BASE（日本のネットショップ基盤）のショップ運営を、Claude DesktopやCursorなどのAIに日本語で話しかけて頼めるMCPサーバー。公式APIの37エンドポイントすべてを実装し、APIにない売上集計・未発送チェック・在庫点検・商品ページ診断・計画試算をローカル計算で補った全138ツール＋Prompts 8件＋Resources 3件＋テンプレート1件（v0.0.40）。読み取りが既定で、購入者情報はマスキングされ、削除・公開切替・発送・キャンセルなどの危険操作は既定無効。トークンは利用者のPC内だけで使われ、第三者のクラウドに預けない。無料・MITライセンス・npm公開済み。非公式ツールであり、BASE株式会社とは関係がない。BASE API v2（β）を利用するため仕様は予告なく変わる場合がある。
+> BASE（日本のネットショップ基盤）のショップ運営を、MCPに対応したAIならどれでも日本語で話しかけて頼めるMCPサーバー。公式APIの37エンドポイントすべてを実装し、APIにない売上集計・未発送チェック・在庫点検・商品ページ診断・計画試算をローカル計算で補った全138ツール＋Prompts最大8件＋Resources最大3件＋テンプレート1件（業務別プロファイルでは減る。v0.0.75）。推奨設定（--readonly）では書き込み用ツールを出さず、それ以外でも書き込みは明示的に有効化するまで実行されない。購入者情報は既定でマスキングされ、削除・公開切替・発送・キャンセルなどの危険操作は既定無効。このサーバーがトークンを送る先はBASE API originだけ（localhostモック上書きを除く）。設定ファイルは平文で、クライアント同期・外部実行環境では保管先がその環境になる。ただしAIが読んだ商品・注文の要約は利用するAIサービスへ渡る。無料・MITライセンス・npm公開済み。非公式ツールであり、BASE株式会社の公式・提携・推奨を受けたものではない。BASE API v2（β）を利用するため仕様は予告なく変わる場合がある。
 
-このファイルは、AIアシスタントにこのプロジェクトを渡すための入口です。利用者が「このリンクを読んで導入を手伝って」と渡した場合は、下の「導入」リンク先の手順に沿って案内してください。トークンの値をチャットで聞き出したり、コードやリポジトリへ書かせたりしないでください。トークンは利用者自身がBASE Developersで発行し、MCPクライアントの設定ファイルの環境変数 `BASE_ACCESS_TOKEN` にだけ入れます。
+このファイルは、AIアシスタントにこのプロジェクトを渡すための入口です。利用者が「このリンクを読んで導入を手伝って」と渡した場合は、下の「導入」リンク先の手順に沿って案内してください。トークンの値をチャットで聞き出したり、コードやリポジトリへ書かせたりしないでください。トークンは利用者自身がBASE Developersで発行し、MCPクライアントの設定ファイルの環境変数 `BASE_ACCESS_TOKEN` に入れます。設定ファイルにトークン自体を書きたくない場合は、トークンファイル（環境変数 `BASE_ACCESS_TOKEN_FILE` にパスを指定、権限0600）も使えます。優先順位は `BASE_ACCESS_TOKEN`（空でない場合）が先です。
 
 ## まず読む
 
@@ -13,36 +13,38 @@
 
 ## 導入
 
-- npmパッケージ: https://www.npmjs.com/package/base-mcp-jp （`npx -y base-mcp-jp` で起動、Node.js 20以上）
+- npmパッケージ: https://www.npmjs.com/package/base-mcp-jp （`npx -y --ignore-scripts base-mcp-jp` で起動、Node.js 20以上）
 - GitHubリポジトリ: https://github.com/5himq/base-mcp-jp
 - 紹介ページ（GitHub Pages）: https://5himq.github.io/base-mcp-jp/
 - このファイル（llms.txt）: https://5himq.github.io/base-mcp-jp/llms.txt
 - 質問・不具合報告: https://github.com/5himq/base-mcp-jp/issues
+- 定期レポート: `npx -y --ignore-scripts --package base-mcp-jp@0.0.75 base-mcp-jp-daily-report [--dry-run] [--days 7]`（同梱 `scripts/daily-report.mjs`、cron/GitHub Actions用。defaultプロファイルの1店舗のみで（`default=` で別envを定義した場合はその店舗）多店舗集計には対応しない。手順は [docs/scheduled-report.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/docs/scheduled-report.md)）
+- 配布状態: 正規の導入経路はnpm。公式MCPレジストリ向け server.json は同梱しているが掲載は準備中。.mcpb版は manifest.json と作成手順を用意しv0.0.49で実パック検証済みだが（実測版数は docs/mcpb-and-mock.md）、完成ファイルの配布はまだ行っておらず、ホストアプリ実機は未検証。利用者へはnpm経由を案内すること。
+- 文書リンクの方針: このファイルとREADMEから辿る文書はGitHub main（最新）へのリンク。ただし docs/tools.md と docs/setup-guide.md はnpm tarballにも同梱され、同梱版は導入版と一致する。版数を固定して導入した利用者には、文書が手元の版より新しい場合があることを伝え、手元の版数はAIの設定の引数の版数表記（`base-mcp-jp@<版数>`）で確認させること。版数なしの `npx -y --ignore-scripts base-mcp-jp --version` は最新版の表示であり手元の版数ではないため、実行ファイルの確認は固定した版数を付けた `npx -y --ignore-scripts base-mcp-jp@<設定の版数> --version` で行わせ、CHANGELOGでその版の変更内容を確認させること。
+- 版数の固定: 版数なしの `npx -y --ignore-scripts base-mcp-jp` と `--print-config` の生成結果は起動のたびに最新版を取得する。固定する場合は `base-mcp-jp@0.0.75` のように版数付きにし、更新時に手で上げる。ただし固定できるのは本パッケージの版数で、依存パッケージは導入時に互換範囲で解決される（lockfileはtarballに同梱しない）。定期レポートのGitHub Actions例は版数固定が既定。
 
-最小設定（読み取り専用が既定）。Claude Desktopは `claude_desktop_config.json`、Cursorは `.cursor/mcp.json` に貼り、AIを再起動する。
+最小設定（推奨する読み取り専用設定）は手書きJSONを正とせず、利用者のAIに合わせて `npx -y --ignore-scripts base-mcp-jp --print-config=<クライアント>` で生成し、その `_note` の案内に従うこと。Windowsでは生成結果の形を優先する。形式はクライアントごとに異なる（codexはTOML文字列、vscodeは servers キー、その他は mcpServers キー）ため、他クライアント向けの形式をそのまま貼らせないこと。既存設定がある場合はファイル全体を置き換えず、バックアップを取って `base` の項目だけを追加し、AIを再起動する。
 
-```json
-{
-  "mcpServers": {
-    "base": {
-      "command": "npx",
-      "args": ["-y", "base-mcp-jp", "--readonly"],
-      "env": { "BASE_ACCESS_TOKEN": "ここに発行したトークン" }
-    }
-  }
-}
-```
+トークンは https://developers.thebase.com でPersonal Access Tokenを発行する。OAuthアプリ申請は不要。おすすめは最小権限の読み取り3スコープ `user.read` / `items.read` / `orders.read`（発行後に変更できない）。トークンなしで試す場合は、AIクライアントの設定引数へ `--mock` を付けて登録する（架空データのみ、実APIに接続しない。ターミナル単体では操作画面は出ない）。診断の `npx -y --ignore-scripts base-mcp-jp --doctor` は、そのターミナルの環境変数だけを見て、トークンが無ければ未設定と表示してエラー終了する。版数を固定して導入した利用者には、版数なしの `--doctor` は最新版の診断になり手元の版とずれるため、固定した版数を付けた `npx -y --ignore-scripts base-mcp-jp@<設定の版数> --doctor` を案内すること。
 
-トークンは https://developers.thebase.com でPersonal Access Tokenを発行する。OAuthアプリ申請は不要。おすすめは最小権限の読み取り3スコープ `user.read` / `items.read` / `orders.read`（発行後に変更できない）。トークンなしで試す場合は `npx -y base-mcp-jp --mock`（架空データのみ、実APIに接続しない）。設定JSONは `npx -y base-mcp-jp --print-config=cursor` などでも生成でき、診断は `npx -y base-mcp-jp --doctor`。
+## 同梱物の一覧（導入版と一致するもの）
+
+文書リンクは原則としてGitHub main（最新）への絶対URLですが、次は配布物にも同梱され、同梱版は導入した版数と一致します。版数を固定して導入した利用者には、同梱版（手元の版）を優先して案内してください。
+
+- npm tarball同梱: `dist/`（実行コード）、`README.md`、`README.en.md`、`llms.txt`、`LICENSE`、`icon.png`、`SUPPORT.md`、`CHANGELOG.md`、`SECURITY.md`、`server.json`、`manifest.json`、`docs/tools.md`、`docs/setup-guide.md`、`docs/README.md`、`scripts/daily-report.mjs`、`package.json`。これ以外の `docs/`・`src/`・`test/` は同梱されません（絶対URLで参照してください）。
+- .mcpb同梱: `manifest.json`、`package.json`、`README.md`、`README.en.md`、`LICENSE`、`SECURITY.md`、`SUPPORT.md`、`CHANGELOG.md`、`llms.txt`、`icon.png`、`dist/`、`scripts/daily-report.mjs`、本番依存の `node_modules/`。`docs/` は同梱されません。
 
 ## 安全設計（要約）
 
-- 読み取りが既定。書き込みは環境変数 `BASE_MCP_ENABLE_WRITE=1` と1回ごとの `confirm: true` の両方がそろったときだけ実行され、欠けると現在状態と影響のプレビューだけが返る。
-- 危険操作12件（削除・公開／非公開切替・発送・キャンセル・注文の個人情報更新）は既定無効。グループ別フラグ＋確認＋対象IDの正確な再入力がそろったときだけ動き、実行は監査ログに残る。
+- 書き込みは既定無効（読み取り専用設定を推奨）。BASE側データを変える書き込みは環境変数 `BASE_MCP_ENABLE_WRITE=1` と1回ごとの `confirm: true` の両方がそろったときだけ実行され、欠けると現在状態と影響のプレビューだけが返る。例外: notify_*（confirm＋dry_run:false）、switch_shop_profile（確認必須）、clear_cache（確認不要）は書き込み有効化フラグ不要。
+- 危険操作12件（削除・公開／非公開切替・発送・キャンセル・注文の個人情報更新）は既定無効。`BASE_MCP_ENABLE_WRITE=1`（書き込み有効化）に加えてグループ別フラグ＋確認＋対象IDの正確な再入力がそろったときだけ動き（グループ別フラグだけでは実行されない）、実行は監査ログに残る。ただし記録されるのは危険操作12件だけで、通常の書き込みは監査対象外。`BASE_MCP_AUDIT_LOG` 未設定時は標準エラー出力のみでファイルには記録されず、ハッシュチェーンも付かない。モックモードの危険操作も実監査ログには記録されない。ファイル保存時のハッシュチェーンは改変検知用で、不変の記録ではない（ファイルとアンカーの丸ごと差し替えは検知できない）。
 - 注文の氏名・住所・電話・メールは既定でマスキング。顧客分析はハッシュ化IDだけで行う。
-- ローカル実行（stdio）のため、トークンの送信先はBASE APIのみ。ログ・エラー・戻り値にトークンを含めない。
-- 書き込みは自動再試行しない。失敗時は「結果不明」と明示する。商品作成は非公開の下書き固定。
-- 業務別プロファイル（`--profile=catalog|orders|analytics|marketing`）と読み取り専用モード（`--readonly`）で、AIに見せるツールの範囲を絞れる。
+- 通常のローカル実行（stdio）では、このサーバーがトークンを送る先はBASE API originのみ（localhostモック上書きを除く）。設定ファイルは平文。ログ・エラー・戻り値にトークンを含めない。AIが読んだ要約はAIサービスへ渡り、通知を有効にすれば通知文は設定した通知先へ送られる。Webhook URLは秘密情報として扱う。
+- 1セッションの書き込み上限は任意で、`BASE_MCP_MAX_WRITES_PER_SESSION`（1〜100000の整数）を設定した場合のみ有効。未設定では上限なし。
+- 危険操作は、AIクライアントが確認ダイアログ（Elicitation）に対応している場合、実行直前に利用者本人へ対象ID再入力と確認チェックを求める。非対応クライアントでは出ず、confirm_target_id一致のみで判定。誤動作時は BASE_MCP_DISABLE_ELICITATION=1 で無効化可（対象ID再入力は維持）。
+- 書き込みは自動再試行しない。結果が分からない失敗では「結果不明」と明示する（実行されなかったことが分かるエラーではその旨を返す）。商品作成は非公開の下書き固定。
+- 業務別プロファイル（`--profile=catalog|orders|analytics|marketing`）と読み取り専用モード（`--readonly`）で、AIに見せるツールの範囲を絞れる。Prompts／Resourcesもプロファイルで件数が変わる（all/readonly: Prompts 8・Resources 3＋テンプレート1、catalog: 3・3＋1、orders: 1・1、analytics: 5・1、marketing: 3・2＋1）。通知・店舗切替・キャッシュ消去ツールは `--readonly` では出ない。
+- 多店舗: `BASE_MCP_PROFILES`（名前＝トークン環境変数名）または `BASE_MCP_SHOPS`＋`BASE_MCP_TOKEN_<名前大文字>` で定義する（前者が優先）。起動には既定トークン（`BASE_ACCESS_TOKEN` またはトークンファイル）が必須で（`default=<店舗別トークンの環境変数名>` で別envを定義した場合を除く）、それ以外では店舗別トークンだけでは起動しない。横断集計には既定店舗も含まれるため、同じ店舗を重ねると二重計上になる。
 
 ## 詳しい資料
 
@@ -52,14 +54,23 @@
 - [定期レポート docs/scheduled-report.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/docs/scheduled-report.md): cron／GitHub Actionsでの定期通知
 - [セキュリティポリシー SECURITY.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/SECURITY.md)
 - [変更履歴 CHANGELOG.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/CHANGELOG.md)
+- [ドキュメント索引 docs/README.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/docs/README.md)
+- [サポート案内 SUPPORT.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/SUPPORT.md): 質問・不具合報告の前に確認すること
+- [ライセンス LICENSE](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/LICENSE)
+- [定期レポートのGitHub Actions例](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/docs/examples/github-actions-daily-report.yml): 版数固定の無人実行例
+- [公式MCPレジストリ用 server.json](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/server.json): 環境変数宣言と読み取り専用既定（掲載は準備中）
+- [.mcpb用 manifest.json](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/manifest.json): 読み取り専用固定・トークン必須
+- BASE Developers（トークン発行）: https://developers.thebase.com
+- BASE API公式リファレンス: https://apiv2.thebase.com/docs/reference/
 
 ## 検証の限界（正直な申告）
 
-テストはモック中心。実APIの実測は、自前の検証用ショップ（テスト商品1件・注文0件・カテゴリ0件）に対する読み取り系8エンドポイントの接続と応答形状の確認までで、MCP経由の全ツール呼び出しや注文者情報マスキングの実データ確認は含まない。書き込みと危険操作は実ショップで実行していない。初めて使う場合は読み取りスコープだけのトークン＋`--readonly` から始めること。
+テストはモック中心。実APIの実測は、2026-12-13（v0.0.7時点）に自前の検証用ショップ（テスト商品1件・注文0件・カテゴリ0件）に対して行った、読み取り系10エンドポイント中8件の接続と応答形状の確認まで（読み取り系の残り2件は未実測。エンドポイント別の内訳は一次記録に残っていないため特定して主張しない。記録は [docs/verification-log.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/docs/verification-log.md)）。MCP経由の全ツール呼び出しや注文者情報マスキングの実データ確認は含まない。書き込みと危険操作は実ショップで実行していない。初めて使う場合は読み取りスコープだけのトークン＋`--readonly` から始めること。
 
 ## Optional
 
 - [Webhook受信 docs/webhook-receiver.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/docs/webhook-receiver.md)
 - [インジェクション防御・監査証跡・スケジューラ docs/security-scheduler.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/docs/security-scheduler.md)
 - [.mcpbパッケージ化と--mockモード docs/mcpb-and-mock.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/docs/mcpb-and-mock.md)
+- [実ショップ実測の記録 docs/verification-log.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/docs/verification-log.md): 実測範囲・時期・未実測の正本
 - [コントリビューションガイド CONTRIBUTING.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/CONTRIBUTING.md)

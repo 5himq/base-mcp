@@ -1,0 +1,33 @@
+name: 質問・相談
+description: 使い方の質問（トークンや個人情報は含めないでください）
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        トークンの値、購入者情報、Webhook URLは含めないでください。
+        脆弱性の報告は公開Issueではなく SECURITY.md の手順で非公開に連絡してください。
+        導入で困っている場合は、まずセットアップ案内（docs/setup-guide.md）と
+        `--doctor` の結果（トークン値は表示されません）を確認してください。
+  - type: input
+    id: version
+    attributes:
+      label: base-mcp-jp の版数
+      description: "AIの設定の引数の版数表記（base-mcp-jp@<版数>）。まだ導入していない場合は「未導入」と書いてください。版数なしの npx -y --ignore-scripts base-mcp-jp --version は最新版の表示で手元の版数ではないため、確認する場合は設定と同じ版数を付けた npx -y --ignore-scripts base-mcp-jp@<設定の版数> --version の出力"
+      placeholder: "base-mcp-jp 0.0.75"
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: 使っているAIと設定
+      description: "AIの名前、--readonly の有無、プロファイル名（あれば）"
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: 質問内容
+      description: "やりたいことと、どこで止まっているかを書いてください（個人情報を除く）"
+    validations:
+      required: true

@@ -83,8 +83,8 @@ export function createMockFetch(): typeof fetch {
     if (path === "/api/items") {
       const params = new URL(url).searchParams;
       let items = mockItems;
-      if (params.get("visible") === "true") items = items.filter((i) => i.visible);
-      if (params.get("visible") === "false") items = items.filter((i) => !i.visible);
+      if (params.get("visible") === "true") items = items.filter((i) => i.visible===true); // #609
+      if (params.get("visible") === "false") items = items.filter((i) => i.visible!==true);
       const offset = Number(params.get("offset") ?? 0);
       const limit = Number(params.get("limit") ?? 20);
       return json(items.slice(offset, offset + limit));

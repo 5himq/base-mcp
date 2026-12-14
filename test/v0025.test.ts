@@ -10,7 +10,7 @@ describe("v0.0.25 候補225〜230",()=>{
    expect(a?.trend).toBe("増加");expect(a!.shortfall_units).toBeGreaterThan(0);});
  it("226 価格階段",()=>{const r=priceLadderPlan(items);expect(r.visible_items).toBe(3);expect(r.tiers).toHaveLength(3);});
  it("227 LTV",()=>{const r=customerLtvPlan(orders);expect(r.customers).toBe(2);expect(r.average_ltv_yen).toBe(6000);expect(r.repeat_customers).toBe(1);});
- it("228 季節性",()=>{const r=seasonalItemPlan(items,orders);const a=r.items.find(i=>i.item_id==="1");
+ it("228 季節性",()=>{const r=seasonalItemPlan(items,orders);const a=r.items.find(i=>i.item_id===1) /* 判定72 数値化 */;
    expect(a?.peak_month).toBe(12);});
  it("229 売上集中",()=>{const r=revenueConcentrationPlan(items,orders);expect(r.top1_share_percent).toBeGreaterThan(90);});
  it("230 発送SLA",()=>{const r=fulfillmentSlaPlan(orders,3);expect(r.measured_orders).toBe(2);expect(r.over_sla_orders).toBe(1);});

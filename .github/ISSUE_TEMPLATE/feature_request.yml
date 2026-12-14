@@ -1,0 +1,21 @@
+name: 機能要望
+description: できるようになってほしいことの提案
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        トークンの値や個人情報は含めないでください。
+        まず docs/tools.md の全ツール一覧と docs/recipes.md に既存の方法がないか確認してください。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 困っていること・やりたいこと
+      description: "ショップ運営の場面で書いてください（例: イベント前に在庫僅少を一覧したい）"
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 提案（任意）
+      description: "想定するツール名・入力・出力があれば書いてください。安全設計（書き込み既定無効・読み取り専用設定推奨・確認ゲート）を弱める提案は理由も書いてください"

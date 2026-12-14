@@ -1,7 +1,7 @@
 {
   "name": "base-mcp-jp",
-  "version": "0.0.40",
-  "description": "BASEショップをAIに日本語で頼めるMCPサーバー。在庫・未発送・売上集計、読み取り既定・マスキング付き、ローカル実行。",
+  "version": "0.0.75",
+  "description": "BASEショップを、MCPに対応したAIならどれでも日本語で頼める非公式MCPサーバー（138ツール）。在庫・未発送・売上集計、書き込み既定無効・読み取り専用設定推奨・マスキング付き。",
   "mcpName": "io.github.5himq/base-mcp-jp",
   "license": "MIT",
   "homepage": "https://5himq.github.io/base-mcp-jp/",
@@ -21,14 +21,20 @@
     "ec",
     "ecommerce",
     "japanese",
-    "claude",
-    "cursor",
     "在庫管理",
     "未発送",
     "売上集計",
     "ネットショップ",
     "日本語",
-    "同人ショップ"
+    "同人ショップ",
+    "inventory",
+    "sales-analytics",
+    "unshipped-orders",
+    "online-store",
+    "japanese-ecommerce",
+    "注文管理",
+    "ショップ運営",
+    "売上"
   ],
   "type": "module",
   "bin": {
@@ -38,22 +44,42 @@
   "files": [
     "dist",
     "README.md",
+    "README.en.md",
     "llms.txt",
     "LICENSE",
-    "scripts/daily-report.mjs"
+    "scripts/daily-report.mjs",
+    "icon.png",
+    "SUPPORT.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "server.json",
+    "manifest.json",
+    "docs/tools.md",
+    "docs/setup-guide.md"
   ],
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "node scripts/clean-dist.mjs && tsc",
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
     "pretest": "npm run build",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.scripts.json",
     "check-docs": "node scripts/check-docs.mjs",
-    "prepublishOnly": "npm run build && npm test && npm run check-docs"
+    "prepublishOnly": "node scripts/check-clean-tree.mjs && npm run build && npm run test:prebuilt && npm run check-docs && npm run verify:distribution:prebuilt",
+    "prepack": "node scripts/prepack.mjs",
+    "pack:mcpb": "npm run build && node scripts/pack-mcpb.mjs",
+    "check-server-json": "node scripts/check-server-json.mjs",
+    "check-pack": "node scripts/check-pack.mjs",
+    "verify:distribution": "npm run check-server-json && npm run check-pack && npm run pack:mcpb:prebuilt && npm run check-distribution-smoke",
+    "test:prebuilt": "vitest run",
+    "check-pack:prebuilt": "node scripts/check-pack.mjs --prebuilt",
+    "pack:mcpb:prebuilt": "node scripts/pack-mcpb.mjs",
+    "verify:distribution:prebuilt": "npm run check-server-json && npm run check-pack:prebuilt && npm run pack:mcpb:prebuilt && npm run check-distribution-smoke",
+    "check-distribution-smoke": "node scripts/check-distribution-smoke.mjs",
+    "check-clean-tree": "node scripts/check-clean-tree.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -67,5 +93,16 @@
   },
   "publishConfig": {
     "access": "public"
-  }
+  },
+  "author": {
+    "name": "5himq",
+    "url": "https://github.com/5himq"
+  },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": ">=22.12 <23 || >=24 <25 || >=26"
+    }
+  },
+  "packageManager": "npm@10.9.4"
 }

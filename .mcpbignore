@@ -3,3 +3,124 @@ docs/
 src/
 *.tgz
 node_modules/.package-lock.json
+.env
+.env.*
+*.log
+*.anchor
+*.lock
+.github/
+scripts/integration-test.mjs
+.npmrc
+*.jsonl
+*.anchor.tmp*
+*.pem
+*.key
+credentials*
+.git/
+coverage/
+*.tsbuildinfo
+scripts/check-docs.mjs
+scripts/check-api-spec.mjs
+index.html
+server.json
+tsconfig.json
+tsconfig.scripts.json
+package-lock.json
+*.mcpb
+# staging許可リスト（scripts/pack-mcpb.mjs copyList）外のルート実物は全て除外する。
+# 許可: manifest.json package.json README.md README.en.md LICENSE SECURITY.md
+# SUPPORT.md CHANGELOG.md llms.txt icon.png dist/ scripts/daily-report.mjs
+# （package-lock.json は staging の npm ci 後に除去するため最終同梱物には入れない）
+CONTRIBUTING.md
+og-image.png
+robots.txt
+sitemap.xml
+.nvmrc
+.gitignore
+.gitattributes
+.mcpbignore
+scripts/check-pack.mjs
+scripts/check-server-json.mjs
+scripts/clean-dist.mjs
+scripts/pack-mcpb.mjs
+scripts/make-og-image.py
+scripts/og-image-source.txt
+*.env
+# base.env.local のような接頭辞付き派生も秘密ファイルとして除外する（判定70）
+*.env.*
+.cursor/
+.vscode/
+.codex/
+.gemini/
+.mcp.json
+claude_desktop_config.json
+cline_mcp_settings.json
+mcp_config.json
+# direnv用（トークンを含み得るため判定69で追加）
+.envrc
+scripts/check-distribution-smoke.mjs
+scripts/check-clean-tree.mjs
+scripts/prepack.mjs
+
+# 判定73: 証明書・鍵束・SSH鍵・認証ファイルとOG画像生成の一時ファイル
+*.p12
+*.pfx
+*.keystore
+id_rsa*
+id_ed25519*
+id_ecdsa*
+id_dsa*
+.netrc
+auth.json
+.og-image-*.tmp.png
+
+# 判定76: 証明書・鍵束・認証ディレクトリの追加分
+*.crt
+*.cer
+*.der
+*.jks
+*.kdbx
+.aws/
+.ssh/
+.gnupg/
+
+# 判定77 #1645: 素のmcp.jsonと階層非依存のクライアント設定
+mcp.json
+**/mcp.json
+**/.cursor/mcp.json
+**/.vscode/mcp.json
+**/.mcp.json
+**/claude_desktop_config.json
+**/cline_mcp_settings.json
+**/.codex/config.toml
+**/.gemini/settings.json
+**/mcp_config.json
+# 判定77 #1650: Pages公開範囲の除外設定（同梱対象ではない）
+_config.yml
+
+# 判定78: secrets系認証情報と大文字小文字違い（AUTH.JSON・.ENV等）。
+# ignoreパターンは大小文字を区別するため、ブラケット表記で両対応にする。
+[Ss]ecrets.json
+[Ss]ecret.json
+[Ss]ecrets.yml
+[Ss]ecrets.yaml
+[Tt]oken.json
+[Tt]okens.json
+*.ppk
+*.[Pp][Ee][Mm]
+*.[Kk][Ee][Yy]
+*.[Pp]12
+*.[Pp][Ff][Xx]
+*.[Cc][Rr][Tt]
+*.[Cc][Ee][Rr]
+*.[Dd][Ee][Rr]
+*.[Jj][Kk][Ss]
+*.[Kk][Dd][Bb][Xx]
+[Aa]uth.json
+[Cc]redentials*
+.[Ee][Nn][Vv]
+.[Ee][Nn][Vv].*
+*.[Ee][Nn][Vv]
+*.[Ee][Nn][Vv].*
+[Mm][Cc][Pp].json
+**/[Mm][Cc][Pp].json

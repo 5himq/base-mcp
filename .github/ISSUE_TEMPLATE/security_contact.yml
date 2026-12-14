@@ -1,0 +1,17 @@
+name: セキュリティ報告のため非公開の連絡先を希望します
+description: 脆弱性の詳細は書かず、非公開の連絡先だけを希望する場合（詳細・再現手順・トークン・個人情報は書かないでください）
+title: "[security] 非公開の連絡先を希望します"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        このIssueは、脆弱性の詳細を公開せずに非公開の連絡先を希望するためだけのものです。
+        脆弱性の詳細、再現手順、トークンの値、購入者情報、Webhook URLは書かないでください。
+        所有者が非公開の連絡方法を案内します。連絡が取れるまでの間、詳細は公開しないでください。
+  - type: checkboxes
+    id: no-details
+    attributes:
+      label: 確認
+      options:
+        - label: 脆弱性の詳細・再現手順・トークン・個人情報をこのIssueに書いていません
+          required: true

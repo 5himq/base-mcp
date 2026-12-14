@@ -1,0 +1,29 @@
+# 判定77 #1650: GitHub Pages の公開範囲は次の6ファイルだけに限る。
+# index.html / llms.txt / icon.png / og-image.png / sitemap.xml / robots.txt
+# それ以外のルート実物は全て exclude する（check-docs がルート実物と
+# 照合し、除外漏れのある新規ファイルを検出する）。
+exclude:
+  - .gitattributes
+  - .github
+  - .gitignore
+  - .mcpbignore
+  - .nvmrc
+  - CHANGELOG.md
+  - CONTRIBUTING.md
+  - LICENSE
+  - README.en.md
+  - README.md
+  - SECURITY.md
+  - SUPPORT.md
+  - dist
+  - docs
+  - manifest.json
+  - node_modules
+  - package-lock.json
+  - package.json
+  - scripts
+  - server.json
+  - src
+  - test
+  - tsconfig.json
+  - tsconfig.scripts.json

@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { campaignRoiPlan, freeShippingThresholdPlan, assortmentGapPlan, inventoryTurnoverPlan, cohortRetentionPlan, workQueuePlan } from "../src/practical7.js";
 const orders=[
- {unique_key:"a",ordered_at:"2026-11-01T10:00:00Z",total:4000,customer_id_hash:"h1",dispatched:true,items:[{item_id:1,quantity:2}]},
- {unique_key:"b",ordered_at:"2026-12-01T10:00:00Z",total:6000,customer_id_hash:"h1",dispatched:false,items:[{item_id:1,quantity:1}]},
- {unique_key:"c",ordered_at:"2026-12-02T10:00:00Z",total:2000,customer_id_hash:"h2",dispatched:true,items:[]}];
+ {unique_key:"a",ordered_at:"2026-11-01T10:00:00Z",total:4000,subtotal:4000,customer_id_hash:"h1",dispatched:true,items:[{item_id:1,quantity:2}]},
+ {unique_key:"b",status:"ordered",ordered_at:"2026-12-01T10:00:00Z",total:6000,subtotal:6000,customer_id_hash:"h1",dispatched:false,items:[{item_id:1,quantity:1}]},
+ {unique_key:"c",ordered_at:"2026-12-02T10:00:00Z",total:2000,subtotal:2000,customer_id_hash:"h2",dispatched:true,items:[]}];
 describe("v0.0.24 候補215〜220",()=>{
  it("215 損益分岐",()=>{const r=campaignRoiPlan(orders,1200,30);expect(r.average_order_yen).toBe(4000);expect(r.break_even_additional_orders).toBe(1);});
  it("216 送料無料ライン候補",()=>{const r=freeShippingThresholdPlan(orders);expect(r.orders).toBe(3);expect(r.candidates.length).toBeGreaterThan(0);});

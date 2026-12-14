@@ -1,17 +1,33 @@
 name: BASE daily report
+# scheduleはデフォルトブランチ上のworkflowでのみ定期実行されます。
+# コピー先リポジトリのデフォルトブランチへ置き、fork先ではActionsタブで
+# 定期実行が有効化されているか確認してください。
 on:
   schedule:
-    - cron: "0 0 * * *" # 09:00 JST
+    - cron: "0 0 * * *" # 09:00 JST（GitHub ActionsのcronはUTC指定。混雑時は遅延・欠落する場合があります）
   workflow_dispatch:
+permissions: {}
+# 手動実行と定期実行が重なっても通知を二重に送らない（後続は待機する）
+concurrency:
+  group: base-daily-report-${{ github.workflow }}
+  cancel-in-progress: false
 jobs:
   report:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
-      - run: node scripts/daily-report.mjs --days 1
+      # 版数を固定し、意図しない更新で定期レポートの挙動が変わらないようにする（更新時は版数を上げる）
+      # リポジトリのチェックアウトは不要（npmパッケージだけで実行します）
+      # --days 1 は前日1日分ではなく、実行時点までの当日の途中経過
+      # （09:00 JST実行なら当日0:00〜09:00 JST。遅延時はその時刻まで）
+      - run: npx -y --ignore-scripts --package base-mcp-jp@0.0.75 base-mcp-jp-daily-report --days 1
         env:
           BASE_ACCESS_TOKEN: ${{ secrets.BASE_ACCESS_TOKEN }}
+          # Webhook用Secret未登録だと空文字になり、通知せず正常終了します
+          # （トークン用Secretが空の場合は未設定エラーで終了します）。
+          # 通知する場合はSecret登録後に手動実行で到達確認を。
+          # 通知しない場合はこの行自体を削除してください。
           BASE_MCP_WEBHOOK_URL: ${{ secrets.BASE_MCP_WEBHOOK_URL }}

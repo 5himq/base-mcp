@@ -70,20 +70,35 @@ export function resolveToolProfile(
   env: Record<string, string | undefined>,
 ): ToolProfileSelection {
   let profileName: string | undefined;
+  let readonlyArg: boolean | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith("--profile=")) profileName = a.slice("--profile=".length);
-    else if (a === "--profile") profileName = argv[++i];
+    else if (a === "--profile") {
+      const v = argv[++i];
+      // 判定70: 値なし--profileを黙ってall（全ツール公開）に倒さない
+      if (v === undefined || v.startsWith("--")) throw new Error(`未知のツールプロファイルです。指定できるのは ${TOOL_PROFILES.join(" / ")} です。`);
+      profileName = v;
+    } else if (a === "--readonly" || /^--readonly=(true|1)$/i.test(a.trim())) readonlyArg = true; // 判定75 大文字小文字不問
+    else if (/^--readonly=(false|0)$/i.test(a.trim())) readonlyArg = false;
+    else if (a.startsWith("--readonly=")) throw new Error("BASE_MCP_READONLY / --readonly の値が不正です。1/true（有効）か 0/false（無効）で指定してください（安全モードの無言無効化防止）。"); // 判定70 --readonly=yes等を無言で無効化しない
   }
+  // 判定70: envの不正な真偽値（yes/on等）も無言で無効化しない（値は再掲しない）
+  const readonlyEnv = env.BASE_MCP_READONLY;
+  if (readonlyEnv !== undefined && readonlyEnv.trim() !== "" && !["1", "true", "0", "false"].includes(readonlyEnv.trim().toLowerCase()))
+    throw new Error("BASE_MCP_READONLY の値が不正です。1/true（有効）か 0/false（無効）で指定してください（安全モードの無言無効化防止）。");
+  if (profileName !== undefined && profileName.trim() === "") profileName = undefined; // 判定75 空CLI値は未指定扱い
   profileName ??= env.BASE_MCP_TOOL_PROFILE;
-  const profile = (profileName ?? "all") as ToolProfile;
+  if (profileName !== undefined && profileName.trim() === "") profileName = undefined; // 判定75 空envは未指定（boolean envの空扱いと一致）
+  // 判定65: 前後空白・大文字小文字を正規化する。未知値は再掲しない（誤設定値の漏出防止）。
+  const profile = (profileName === undefined ? "all" : profileName.trim().toLowerCase()) as ToolProfile;
   if (!TOOL_PROFILES.includes(profile)) {
     throw new Error(
-      `未知のツールプロファイル "${profileName}" です。指定できるのは ${TOOL_PROFILES.join(" / ")} です。`,
+      `未知のツールプロファイルです。指定できるのは ${TOOL_PROFILES.join(" / ")} です。`,
     );
   }
   const readonly =
-    profile === "readonly" || argv.includes("--readonly") || envFlag(env.BASE_MCP_READONLY);
+    profile === "readonly" || readonlyArg === true || (readonlyArg === undefined && envFlag(env.BASE_MCP_READONLY)); // 判定70 CLI明示がenvより優先（--readonly=falseでenvを上書きできる）
   return { profile, readonly };
 }
 

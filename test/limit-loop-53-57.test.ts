@@ -122,7 +122,7 @@ describe("#56 Webhook受信基盤", () => {
 
   it("受信・重複排除・状態キャッシュ・PII要約が働く", async () => {
     const seen: string[] = [];
-    receiver = await startWebhookReceiver({ port: 0, onEvent: (e) => seen.push(e.type) });
+    receiver = await startWebhookReceiver({ port: 0, allowUnauthenticated: true, onEvent: (e) => seen.push(e.type) });
     const base = `http://127.0.0.1:${receiver.port()}`;
     const payload = { type: "order.created", id: "evt-1", customer: { email: "a@example.jp", customer_name: "山田" } };
     const r1 = await fetch(`${base}/webhook`, { method: "POST", body: JSON.stringify(payload), headers: { "content-type": "application/json" } });
@@ -135,7 +135,7 @@ describe("#56 Webhook受信基盤", () => {
     expect(JSON.stringify(events)).not.toContain("a@example.jp");
     expect(JSON.stringify(events)).not.toContain("山田");
     const health = await (await fetch(`${base}/health`)).json();
-    expect(health).toEqual({ ok: true, cached_events: 1 });
+    expect(health).toEqual({ ok: true }); // 判定74 healthは件数を返さない
   });
 
   it("署名必須時は不正署名を401で拒否する", async () => {

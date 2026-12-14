@@ -1,0 +1,3 @@
+# 判定63: Windowsでチェックアウトしてもスクリプトのshebangや文書がCRLF化しないようLFに固定する。
+* text=auto eol=lf
+*.png binary

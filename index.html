@@ -1,16 +1,129 @@
-<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>base-mcp-jp｜BASE向け日本語MCPサーバー</title>
-<meta name="description" content="BASEのネットショップ運営をClaude DesktopやCursorなどのAIから日本語で支援するMCPサーバー（v0.0.40、138ツール）。商品・在庫・注文・売上集計・未発送チェック・改善提案・通知・多店舗・価格提案・売れ筋分析。npm公開済み、Node.js 20以上、ローカル実行・読み取り専用デフォルト・マスキング付き。">
-<meta property="og:title" content="base-mcp-jp｜BASE向け日本語MCPサーバー"><meta property="og:description" content="BASE APIをAIから使う日本語MCP。v0.0.40、138ツール、npm公開済み。">
-<meta property="og:type" content="website"><meta name="twitter:card" content="summary"><meta property="og:url" content="https://5himq.github.io/base-mcp-jp/">
+<meta name="description" content="BASEの在庫管理・未発送チェック・売上集計を、MCPに対応したAIならどれでも日本語で頼める無料のMCPサーバー。138ツール、npm公開済み、読み取り専用の推奨設定と購入者情報マスキング付き。">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111418">
+<meta name="author" content="5himq">
+<meta name="keywords" content="BASE,MCP,MCPサーバー,在庫管理,未発送,売上集計,ネットショップ,日本語,inventory,sales analytics,Japanese e-commerce">
 <link rel="canonical" href="https://5himq.github.io/base-mcp-jp/">
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"base-mcp-jp","softwareVersion":"0.0.40","applicationCategory":"DeveloperApplication","operatingSystem":"Windows, macOS, Linux","url":"https://5himq.github.io/base-mcp-jp/","offers":{"@type":"Offer","price":"0","priceCurrency":"JPY"}}</script>
-<style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.8;color:#222}code{background:#f2f2f2;padding:2px 6px;border-radius:4px}h1{line-height:1.4}a{color:#0b57d0}@media(prefers-color-scheme:dark){body{background:#111;color:#eee}code{background:#333}a{color:#8ab4f8}}</style></head><body><h1>base-mcp-jp — BASE向け日本語MCPサーバー</h1>
-<p>v0.0.40・138ツール＋Prompts 8件＋Resources 3件＋テンプレート1件、公式API 37エンドポイント中37件実装、npm公開済み（<code>npx -y base-mcp-jp</code>、Node.js 20以上）。BASEのショップ運営をAIから日本語で支援します。商品一覧・在庫確認・注文検索・売上集計・未発送チェック・改善提案・Slack/Discord通知・多店舗集計・価格提案・商品説明補助・売れ筋/死に筋分析・カテゴリ別分析・キャンペーン分析・Markdown/CSVレポート。</p>
-<p>トークンなしで試す場合は <code>npx -y base-mcp-jp --mock</code>（--mockモード、架空データのみで実APIに接続しません）。</p>
-<p><a href="https://github.com/5himq/base-mcp-jp">GitHubで見る・導入手順</a>／<a href="https://www.npmjs.com/package/base-mcp-jp">npm</a>／AIに渡す用入口: <a href="https://5himq.github.io/base-mcp-jp/llms.txt">llms.txt</a>（このリンクをAIに貼ると導入を手伝わせられます）</p>
-<h2>よくある質問</h2><h3>BASE MCPとは？</h3><p>BASE API v2を使う日本語MCPサーバーです。Personal Access Tokenだけで使えます。</p>
-<h3>安全ですか？</h3><p>ローカル実行でトークンを預けず、注文者情報とアカウントのメールは既定でマスキングされます。書き込みは既定で無効で、環境変数による有効化とconfirm確認の両方が必要です（省略時はプレビューだけ返します）。削除・公開切替・発送・キャンセル等の危険操作はさらにグループ別フラグと対象IDの明示一致確認が必須です。書き込みは自動再試行せず、失敗時は結果不明と明示します。</p>
-<h2>使い方</h2><p>未発送チェック、在庫アラート、売上レポートをSlack / Discordへ通知できます（送信にはconfirm確認が必要で、メンションは無効化されます）。複数ショップの横断集計、価格提案、商品説明の下書き補助、売れ筋分析、定期レポートにも対応しています。</p>
-<h3>多店舗でも使えますか？</h3><p>はい。店舗ごとにトークンを環境変数へ設定すれば横断集計でき、プロファイル切替もできます。呼び出し開始時に操作対象を固定するため、途中の切替で意図しないショップへ書き込むことはありません。</p>
-</body></html>
+<link rel="icon" type="image/png" href="icon.png">
+<link rel="alternate" hreflang="ja" href="https://5himq.github.io/base-mcp-jp/">
+<link rel="alternate" hreflang="x-default" href="https://5himq.github.io/base-mcp-jp/">
+<meta property="og:title" content="base-mcp-jp｜BASE向け日本語MCPサーバー">
+<meta property="og:description" content="BASEの在庫・未発送・売上を、MCPに対応したAIならどれでも日本語で頼める無料ツール。138ツール、npm公開済み。">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="ja_JP">
+<meta property="og:url" content="https://5himq.github.io/base-mcp-jp/">
+<meta property="og:image" content="https://5himq.github.io/base-mcp-jp/og-image.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="base-mcp-jp — BASEショップをAIに日本語で頼める">
+<meta property="og:image:type" content="image/png">
+<meta property="og:site_name" content="base-mcp-jp">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="base-mcp-jp｜BASE向け日本語MCPサーバー">
+<meta name="twitter:description" content="BASEの在庫・未発送・売上を、MCPに対応したAIならどれでも日本語で頼める無料ツール。138ツール、npm公開済み。">
+<meta name="twitter:image" content="https://5himq.github.io/base-mcp-jp/og-image.png">
+<meta name="twitter:image:alt" content="base-mcp-jp — BASEショップをAIに日本語で頼める">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"base-mcp-jp","softwareVersion":"0.0.75","applicationCategory":"BusinessApplication","operatingSystem":"Node.js 20 or later (CI-verified on Linux; other OS not separately verified)","author":{"@type":"Person","name":"5himq","url":"https://github.com/5himq"},"keywords":"BASE, MCP, 在庫管理, 未発送, 売上集計, ネットショップ, 日本語","inLanguage":"ja","isAccessibleForFree":true,"license":"https://github.com/5himq/base-mcp-jp/blob/main/LICENSE","codeRepository":"https://github.com/5himq/base-mcp-jp","downloadUrl":"https://www.npmjs.com/package/base-mcp-jp","url":"https://5himq.github.io/base-mcp-jp/","softwareHelp":"https://github.com/5himq/base-mcp-jp/blob/main/docs/setup-guide.md","releaseNotes":"https://github.com/5himq/base-mcp-jp/blob/main/CHANGELOG.md","offers":{"@type":"Offer","price":"0","priceCurrency":"JPY","description":"本ツールは無料（MITライセンス）です。AIサービス側の料金・利用条件は別途かかります。"}}
+</script>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"BASE MCPとは何ですか？","acceptedAnswer":{"@type":"Answer","text":"BASE API v2を使う日本語MCPサーバーです。Personal Access Tokenを用意し、MCPに対応したAIの設定へ登録して使います（対応したAIならどれでも使えます）。プログラミングは不要ですが、Node.js 20以上と設定ファイルの編集は必要です。表示できるツール数やPrompts／Resourcesへの対応はAIクライアントごとに異なります。"}},{"@type":"Question","name":"AIが勝手に商品を削除したり公開したりしませんか？","acceptedAnswer":{"@type":"Answer","text":"推奨設定では書き込み用ツールを出しません。削除・公開切替・発送・キャンセルは既定で無効で、BASE_MCP_ENABLE_WRITE=1とグループ別フラグの両方で有効化しても、確認と対象IDの再入力がそろわないと実行されません。"}},{"@type":"Question","name":"多店舗でも使えますか？","acceptedAnswer":{"@type":"Answer","text":"はい。店舗ごとにトークンを環境変数へ設定すれば横断集計できます（読み取り専用設定でも可）。ただし起動には既定トークンが必要で（default=<店舗別トークンの環境変数名> で別envを定義した場合を除く）、横断集計には既定トークンの店舗も含まれます（同じ店舗を重ねて設定すると二重に数えます）。プロファイル切替は読み取り専用設定では出ません。呼び出し開始時に操作対象を固定し、途中の切替の影響を受けにくくしていますが、書き込み前には対象プロファイルの確認をお願いします。"}},{"@type":"Question","name":"どこまで検証されていますか？","acceptedAnswer":{"@type":"Answer","text":"テストはモック中心で、実ショップでの実測は2026-12-13（v0.0.7時点）に、テスト商品1件・注文0件・カテゴリ0件の検証用ショップに対する読み取り系10エンドポイント中8件（接続と応答形状）までです。読み取り系の残り2件は未実測です（エンドポイント別の内訳は一次記録に残っていないため特定しません。記録は検証記録）。書き込みと危険操作は実ショップで実行しておらず、実測済みとは言えません。重要な操作の前後にはBASEの管理画面でも状態を確認してください。"}},{"@type":"Question","name":"通知はできますか？","acceptedAnswer":{"@type":"Answer","text":"未発送チェック、在庫アラート、売上レポートをSlack／Discordへ通知できます（通知ツールは読み取り専用設定では出ません）。送信には、環境変数で設定したWebhook URLに加えて、confirm: true と dry_run: false の両方が必要です（省略時はプレビューだけを返します）。メンションは無効化されます。通知先URL自体が秘密情報なので、公開したり共有したりしないでください。"}}]}
+</script>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 760px; margin: 0 auto; padding: 40px 20px 56px; line-height: 1.8; color: #1f2328; background: #fff; }
+  h1 { line-height: 1.4; margin-bottom: .4em; }
+  h2 { margin-top: 1.8em; line-height: 1.45; }
+  h3 { margin-top: 1.4em; line-height: 1.5; }
+  code { background: #eff1f3; padding: 2px 6px; border-radius: 4px; overflow-wrap: anywhere; }
+  a { color: #0645ad; text-underline-offset: .18em; }
+  a:focus-visible { outline: 3px solid #b25f00; outline-offset: 3px; border-radius: 2px; }
+  .skip-link { position: absolute; left: -9999px; top: 0; background: #fff; color: #0645ad; padding: .5em 1em; z-index: 1; }
+  .skip-link:focus-visible { left: 0; }
+  nav ul { display: flex; flex-wrap: wrap; gap: .4em 1.2em; padding-left: 1.2em; }
+  .notice { border-left: 4px solid #8a5a00; padding: .2em 0 .2em 1em; }
+  footer { margin-top: 3em; padding-top: 1em; border-top: 1px solid #c9ced6; font-size: .95em; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #111418; color: #edf0f4; }
+    code { background: #2a3038; }
+    a { color: #9ec1ff; }
+    a:focus-visible { outline-color: #ffb454; }
+    .notice { border-left-color: #ffb454; }
+    footer { border-top-color: #454d59; }
+  }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">本文へスキップ</a>
+<header>
+  <h1>base-mcp-jp — BASE向け日本語MCPサーバー</h1>
+  <p>BASEのショップ運営を、MCPに対応したAIならどれでも、日本語で話しかけて頼める無料ツールです（本ツールは無料・MITライセンス。AIサービス側の料金・利用条件は別途かかります）。管理画面で未発送を数えたり、在庫と売上を別々に確認したりする代わりに、「今月の売上は？　未発送は残ってる？　在庫が少ない商品は？」と聞けます。</p>
+  <p>v0.0.75・138ツール＋Prompts最大8件＋Resources最大3件＋テンプレート1件（業務別プロファイルでは件数が減ります）。公式API 37エンドポイント中37件を実装し、npm公開済みです（<code>npx -y --ignore-scripts base-mcp-jp</code>、Node.js 20以上）。版数なしの <code>npx</code> は起動のたびに最新版を取得します。固定したい場合は <code>base-mcp-jp@0.0.75</code> のように版数を指定してください。</p>
+  <p class="notice"><strong>非公式ツールです。</strong>BASE株式会社の公式・提携・推奨を受けたものではありません。BASE API v2（β）を利用しており、仕様は予告なく変わる場合があります。重要な操作の前後には、BASEの管理画面でも状態を確認してください。</p>
+</header>
+
+<nav aria-label="このページの案内">
+  <ul>
+    <li><a href="#features">できること</a></li>
+    <li><a href="#setup">導入の流れ</a></li>
+    <li><a href="#safety">安全設計</a></li>
+    <li><a href="#faq">よくある質問</a></li>
+    <li><a lang="en" hreflang="en" href="https://github.com/5himq/base-mcp-jp/blob/main/README.en.md">English</a></li>
+  </ul>
+</nav>
+
+<main id="main" tabindex="-1">
+  <section id="features" aria-labelledby="features-heading">
+    <h2 id="features-heading">できること</h2>
+    <p>商品一覧・在庫確認・注文検索・売上集計・未発送チェック・商品ページの改善提案・売れ筋／死に筋分析・カテゴリ別分析・キャンペーン分析に対応します。Slack／Discord通知、多店舗集計、価格提案、商品説明の下書き、Markdown／CSVレポートも使えます。商品の下書き作成・在庫や価格の編集などの書き込みもできますが、既定では無効で、有効化と確認がそろうまで実行されません（推奨設定の読み取り専用では書き込み用ツール自体が出ません）。</p>
+    <p>全ツールの内訳は、<a href="https://github.com/5himq/base-mcp-jp/blob/main/docs/tools.md">全138ツールの一覧</a>で確認できます。ツール名を覚える必要はなく、やりたいことをAIへ日本語で伝えてください。</p>
+  </section>
+
+  <section id="setup" aria-labelledby="setup-heading">
+    <h2 id="setup-heading">導入の流れ</h2>
+    <ol>
+      <li>BASEのショップ、Node.js 20以上、MCPに対応したAIを用意します（対応したAIならどれでも使えます）。AIサービス側の料金・利用条件は別途かかります。</li>
+      <li><a href="https://developers.thebase.com">BASE Developers</a>でPersonal Access Tokenを発行します。最初は読み取り専用の3スコープ（<code>user.read</code>／<code>items.read</code>／<code>orders.read</code>）がおすすめです。</li>
+      <li>使うAIに合わせた設定を <code>npx -y --ignore-scripts base-mcp-jp --print-config=&lt;クライアント&gt;</code> で生成し（<code>&lt;クライアント&gt;</code> は使うAIに対応する生成先名へ置き換えてください。生成先の一覧と形式差はREADMEの導入節にあります）、案内に従って設定ファイルへ追加します。既存の設定がある場合は、ファイル全体を置き換えず、バックアップを取って <code>base</code> の項目だけを追加してください。</li>
+      <li>AIを再起動し、「セットアップを診断して」「ショップ情報を確認して」と話しかけます。</li>
+    </ol>
+    <p>配布状態: 正規の導入経路はnpmです。公式MCPレジストリ向けの <code>server.json</code> は同梱していますが掲載は準備中で、.mcpb版も完成ファイルの配布はまだ行っていません（v0.0.49で実パック検証済み、ホストアプリ実機は未検証）。このページから辿る文書リンクはGitHubの最新（<code>main</code>）へのリンクのため、版数を固定して導入した場合は文書の方が新しいことがあります。手元の版数はAIの設定の引数の版数表記（<code>base-mcp-jp@&lt;版数&gt;</code>）で確認してください（版数なしの <code>npx -y --ignore-scripts base-mcp-jp --version</code> は最新版の表示で、手元の版数ではありません。実行ファイルの確認は設定と同じ版数を付けた <code>npx -y --ignore-scripts base-mcp-jp@&lt;設定の版数&gt; --version</code> で）。</p>
+    <p>詳しい手順と失敗時の切り分けは、<a href="https://github.com/5himq/base-mcp-jp/blob/main/docs/setup-guide.md">質問形式のセットアップ案内</a>にあります。</p>
+    <p>実ショップにつなぐ前に試す場合は、AIクライアントの設定引数へ <code>--mock</code> を付けて登録してください。架空データだけを返し、実APIには接続しません。ターミナルで単体起動しても操作画面は出ません。</p>
+    <p><a href="https://github.com/5himq/base-mcp-jp">GitHubで導入手順とソースを見る</a>／<a href="https://www.npmjs.com/package/base-mcp-jp">npmでbase-mcp-jpを見る</a>／<a href="https://5himq.github.io/base-mcp-jp/llms.txt">AIに渡す用入口（llms.txt）を開く</a>。llms.txtのリンクをAIに貼ると、導入を手伝わせられます。</p>
+  </section>
+
+  <section id="safety" aria-labelledby="safety-heading">
+    <h2 id="safety-heading">安全設計</h2>
+    <p>推奨設定（<code>--readonly</code>）では書き込み用ツール自体を出しません。付けない場合も、BASE側データを変える書き込みは環境変数による有効化と1回ごとの確認がそろうまで実行されず、省略時はプレビューだけを返します（例外: 通知送信は確認＋dry_run解除、店舗切替は確認、キャッシュ消去は確認不要で、いずれも書き込み有効化は不要です）。削除・公開切替・発送・キャンセルなどの危険操作は既定で無効で、<code>BASE_MCP_ENABLE_WRITE=1</code>（書き込み有効化）に加えて、さらにグループ別フラグと確認・対象IDの正確な再入力が必要です（グループ別フラグだけでは実行されません）。</p>
+    <p>購入者の氏名・住所・電話・メールとアカウントのメールは既定で伏せて返します。このサーバーがトークンを送る先はBASE API originだけです（localhostモック上書きを除く。設定ファイルは平文で、クライアント同期・外部実行環境では保管先がその環境になります。トークンファイル（<code>BASE_ACCESS_TOKEN_FILE</code>、権限0600推奨）で設定ファイル自体にトークンを書かない方法もあります）。AIが読んだ商品・注文の要約は利用するAIサービスへ渡ります。そのサービスのデータ取扱いも確認してください。書き込みは自動再試行せず、結果が分からない失敗では結果不明と明示します（実行されなかったことが分かるエラーではその旨を返します）。</p>
+  </section>
+
+  <section id="faq" aria-labelledby="faq-heading">
+    <h2 id="faq-heading">よくある質問</h2>
+    <h3>BASE MCPとは何ですか？</h3>
+    <p>BASE API v2を使う日本語MCPサーバーです。Personal Access Tokenを用意し、MCPに対応したAIの設定へ登録して使います（対応したAIならどれでも使えます）。プログラミングは不要ですが、Node.js 20以上と設定ファイルの編集は必要です。表示できるツール数やPrompts／Resourcesへの対応はAIクライアントごとに異なります。</p>
+    <h3>AIが勝手に商品を削除したり公開したりしませんか？</h3>
+    <p>推奨設定では書き込み用ツールを出しません。削除・公開切替・発送・キャンセルは既定で無効で、<code>BASE_MCP_ENABLE_WRITE=1</code>とグループ別フラグの両方で有効化しても、確認と対象IDの再入力がそろわないと実行されません。</p>
+    <h3>多店舗でも使えますか？</h3>
+    <p>はい。店舗ごとにトークンを環境変数へ設定すれば横断集計できます（読み取り専用設定でも可）。ただし起動には既定トークンが必要で（<code>default=&lt;店舗別トークンの環境変数名&gt;</code> で別envを定義した場合を除く）、横断集計には既定トークンの店舗も含まれます（同じ店舗を重ねて設定すると二重に数えます）。プロファイル切替は読み取り専用設定では出ません。呼び出し開始時に操作対象を固定し、途中の切替の影響を受けにくくしていますが、書き込み前には対象プロファイルの確認をお願いします。</p>
+    <h3>どこまで検証されていますか？</h3>
+    <p>テストはモック中心で、実ショップでの実測は2026-12-13（v0.0.7時点）に、テスト商品1件・注文0件・カテゴリ0件の検証用ショップに対する読み取り系10エンドポイント中8件（接続と応答形状）までです。読み取り系の残り2件は未実測です（エンドポイント別の内訳は一次記録に残っていないため特定しません。記録は<a href="https://github.com/5himq/base-mcp-jp/blob/main/docs/verification-log.md">検証記録</a>）。書き込みと危険操作は実ショップで実行しておらず、実測済みとは言えません。重要な操作の前後にはBASEの管理画面でも状態を確認してください。</p>
+    <h3>通知はできますか？</h3>
+    <p>未発送チェック、在庫アラート、売上レポートをSlack／Discordへ通知できます（通知ツールは読み取り専用設定では出ません）。送信には、環境変数で設定したWebhook URLに加えて、confirm: true と dry_run: false の両方が必要です（省略時はプレビューだけを返します）。メンションは無効化されます。通知先URL自体が秘密情報なので、公開したり共有したりしないでください。</p>
+  </section>
+</main>
+
+<footer>
+  <p><a lang="en" hreflang="en" href="https://github.com/5himq/base-mcp-jp/blob/main/README.en.md">English README</a>／<a href="https://github.com/5himq/base-mcp-jp/issues">質問・不具合報告</a>／<a href="https://github.com/5himq/base-mcp-jp/blob/main/LICENSE">MITライセンス全文</a>／<a href="https://github.com/5himq/base-mcp-jp/blob/main/SUPPORT.md">サポート案内</a>／<a href="https://github.com/5himq/base-mcp-jp/blob/main/SECURITY.md">セキュリティポリシー</a>／<a href="https://github.com/5himq/base-mcp-jp/blob/main/CHANGELOG.md">変更履歴</a>／<a href="https://github.com/5himq/base-mcp-jp/blob/main/docs/README.md">文書索引</a>／<a href="https://github.com/5himq/base-mcp-jp/blob/main/docs/recipes.md">活用レシピ</a>／<a href="https://github.com/5himq/base-mcp-jp/blob/main/docs/scheduled-report.md">定期レポート</a></p>
+  <p>本ソフトウェアは無保証です。利用によって生じた損害について、作者は責任を負いません。</p>
+</footer>
+</body>
+</html>

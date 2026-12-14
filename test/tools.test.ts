@@ -180,6 +180,7 @@ describe("create_item_draft（非公開固定）", () => {
   });
   it("有効化時は非公開で作成する", async () => {
     process.env.BASE_MCP_ENABLE_WRITE = "1";
+    await callTool("create_item_draft", { name: "新商品", price: 1200, stock: 5 }); // 内容変更時は再プレビュー必須（判定58）
     const { data } = await callTool("create_item_draft", { name: "新商品", price: 1200, stock: 5, confirm: true });
     delete process.env.BASE_MCP_ENABLE_WRITE;
     expect(data.created_visible).toBe(false);
@@ -314,7 +315,7 @@ describe("v0.0.4 安全な書き込み", () => {
     expect((await callTool("create_category", { name: "新カテゴリ" })).data.dry_run).toBe(true);
     expect((await callTool("set_shop_memo", { unique_key: "ORDER001", text: "要確認" })).data.dry_run).toBe(true);
     process.env.BASE_MCP_ENABLE_WRITE = "1";
-    expect((await callTool("set_shop_memo", { unique_key: "ORDER001", text: "要確認", confirm: true })).data.result.text).toBe("要確認");
+    expect((await callTool("set_shop_memo", { unique_key: "ORDER001", text: "要確認", confirm: true })).data.result.text_length).toBe(3);
     delete process.env.BASE_MCP_ENABLE_WRITE;
   });
 });
@@ -500,7 +501,7 @@ describe("危険操作12件（v0.0.6）", () => {
     expect(preview.text).not.toContain("TRACK-SECRET-123");
     expect(preview.text).not.toContain("秘密コメント");
     const { data, text } = await dcall("dispatch_order", {
-      unique_key: "ORDER001", order_line_ids: [1], tracking_number: "TRACK-SECRET-123",
+      unique_key: "ORDER001", order_line_ids: [1], tracking_number: "TRACK-SECRET-123", comment: "秘密コメント",
       confirm: true, confirm_target_id: "ORDER001",
     });
     expect(data.executed).toBe(true);
@@ -660,7 +661,7 @@ describe("dormant_customers（#18 休眠顧客抽出）", () => {
     expect(data.dormant_count).toBe(2);
     expect(data.unique_customers).toBe(2);
     expect(data.customers[0].days_since_last_order).toBeGreaterThan(data.customers[1].days_since_last_order);
-    expect(data.customers.every((c: { customer_hash: string }) => /^[0-9a-f]{12}$/.test(c.customer_hash))).toBe(true);
+    expect(data.customers.every((c: { customer_hash: string }) => /^[0-9a-f]{16}$/.test(c.customer_hash))).toBe(true);
     expect(text).not.toContain("@example");
     expect(text).not.toContain("山田");
     expect(data.note).toContain("ordered_from_date");
@@ -745,6 +746,9 @@ describe("bulk_add_item_images（#35 画像一括ワークフロー）", () => {
 
   it("発行→追加の2段階を実行でき、部分成功を正直に報告する", async () => {
     process.env.BASE_MCP_ENABLE_WRITE = "1";
+    await callTool("bulk_add_item_images", { // #659 内容が違うプレビュー束縛が残るため再プレビューする
+      item_id: 101, stage: "issue_upload_urls", content_types: ["image/png", "image/png"],
+    });
     const issued = await callTool("bulk_add_item_images", {
       item_id: 101, stage: "issue_upload_urls", content_types: ["image/png", "image/png"], confirm: true,
     });

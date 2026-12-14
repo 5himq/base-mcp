@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: サポート案内（まず確認すること）
+    url: https://github.com/5himq/base-mcp-jp/blob/main/SUPPORT.md
+    about: 導入手順・診断・質問先の案内
+  - name: セキュリティ報告（非公開の連絡先を希望）
+    url: https://github.com/5himq/base-mcp-jp/issues/new?template=security_contact.yml
+    about: 脆弱性の詳細は書かず、非公開の連絡先だけを希望する専用テンプレートです（手順はSECURITY.md）

@@ -1,6 +1,6 @@
 import {describe,it,expect} from "vitest";
 import {itemDataQuality,inventoryValuation,duplicateItems,priceDistribution,fulfillmentAging,searchItemsLocal} from "../src/insights2.js";
-const items=[{id:1,name:"赤い 帽子",price:1000,stock:3,visible:true,detail:"説明",images:[1]},{id:2,name:"赤い帽子",price:2000,stock:0,visible:true},{id:3,name:"靴",price:0,stock:5,visible:false,detail:"",images:[]}];
+const items=[{id:1,name:"赤い 帽子",price:1000,stock:3,visible:true,detail:"説明",images:[{id:1}]},{id:2,name:"赤い帽子",price:2000,stock:0,visible:true},{id:3,name:"靴",price:0,stock:5,visible:false,detail:"",images:[]}];
 describe("v0.13 insights",()=>{
  it("quality",()=>{const r=itemDataQuality(items);expect(r.items_with_problems).toBe(2);expect(r.by_problem.image_missing).toBe(2);});
  it("valuation",()=>{expect(inventoryValuation(items).total_value_yen).toBe(3000);});

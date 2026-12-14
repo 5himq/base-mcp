@@ -1,0 +1,27 @@
+# 判定63: 依存とActionsの旧版放置を防ぐ。更新PRはCI（build/typecheck/test/check-docs）を
+# 通ったものだけを取り込む。メジャー更新も提案させるが、自動マージはしない。
+# 判定64 #1099: scripts/pack-mcpb.mjs 内に文字列で固定した外部CLI（名前@版数）は
+# Dependabotの対象外のため、月次で上流の新版を確認し、実パック検証を通してから
+# 版数を上げる（手順はCONTRIBUTING.md「外部CLIの固定と定期確認」）。
+# Actionsの uses: は github-actions 設定で追随するが、実体の挙動変化はCI合格で確認する。
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    # checkout/setup-nodeを1つのPRでそろえて上げる（判定67）。
+    # 個別PRだと片方だけ新しいメジャーになり、check-docsの
+    # 「全Actions同一メジャー」検査で必ず落ちて取り込めない。
+    # docs/examples/ のsetup-nodeはDependabot対象外のため、
+    # 同じPRで手動でそろえる（check-docsが不一致を検出する）。
+    groups:
+      actions:
+        patterns:
+          - "*"

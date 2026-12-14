@@ -14,11 +14,17 @@
  */
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { BaseClient, BaseApiError } from "./client.js";
-import { maskPersonalInfo, hideEmailFields } from "./masking.js";
-import { normalizeOrder, normalizeOrders } from "./normalize.js";
+import { BaseClient, BaseApiError, runWithAbortSignal } from "./client.js";
+import { maskPersonalInfo, hideEmailFields, scrubSecretText } from "./masking.js"; // 判定74 errスクラブ
+import { normalizeOrder, normalizeOrders, isCancelled, mergeOrderDetail, representedScale, hasUniqueKey, undispatchedOrderState } from "./normalize.js";
+import { imageCount as imageCountOf } from "./images.js";
+import { fetchItemsWith, fetchOrdersWith } from "./fetchers.js";
+import { writeBudgetRefund } from "./budget.js";
+import { orderStateKey } from "./order-state.js";
+import { effectiveStock } from "./stock.js";
+import { createHash } from "node:crypto";
 import { maskPiiDeep, scrubPiiText, customerHash } from "./pii.js";
-import { guardOutput, guardErrorText, INJECTION_WARNING } from "./injection.js";
+import { guardOutput, guardErrorText, INJECTION_WARNING, escapeHiddenChars } from "./injection.js"; // 判定72 elicitation対象ID表示の隠し文字逃がし
 import { isToolAllowed, type ToolProfileSelection } from "./tool-profiles.js";
 import {
   DANGER_GROUP_ENV,
@@ -29,15 +35,15 @@ import {
   type DangerGroup,
   auditFileHealthy,
 } from "./dangerous.js";
-import { summarizeSales, findLowStock, analyzeShop, findUndispatched, analyzeCustomers, findDormantCustomers, analyzeBestSellers, analyzeCategories, analyzeCampaign, analyzeSeasonality, buildSalesReport, type OrderSummaryLike, type ItemLike, type OrderDetailLike } from "./analysis.js";
-import { sendWebhook } from "./webhook.js";
+import { summarizeSales, findLowStock, analyzeShop, findUndispatched, analyzeCustomers, findDormantCustomers, analyzeBestSellers, analyzeCategories, analyzeCampaign, analyzeSeasonality, resolveSeasonalPeriod, buildSalesReport, type OrderSummaryLike, type ItemLike, type OrderDetailLike } from "./analysis.js";
+import { sendWebhook, estimateNotifyLowStockChunks, countWebhookChunks } from "./webhook.js";
 import { suggestItemCopy, suggestPrice, draftSnsPost } from "./suggest.js";
 import { buildSetupDiagnosis, type SetupProbeResult } from "./diagnosis.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { envFlag } from "./env.js";
-import { assertDateRange, isValidDateString, jstToday, addDaysToDateString } from "./dates.js";
+import { assertDateRange, isValidDateString, jstToday, addDaysToDateString, parseTimestampMs } from "./dates.js";
 import { compactValue } from "./compact.js";
-import { pickFields, recommendTools, envelope } from "./quality.js";
+import { pickFields, recommendTools, envelope, PreviewBindingStore, type PreviewBinding } from "./quality.js";
 import { itemDataQuality, inventoryValuation, duplicateItems, priceDistribution, fulfillmentAging, searchItemsLocal } from "./insights2.js";
 import { orderValueDistribution, shippingFeeAnalysis, orderItemCountDistribution, variationImbalance, stockConcentration, descriptionLengthDistribution } from "./insights3.js";
 import { orderStatusBreakdown, cancellationAnalysis, itemVisibilitySummary, imageCoverage, titleLengthDistribution, variationCoverage } from "./insights4.js";
@@ -51,7 +57,7 @@ import { operationsCalendarPlan, bundleCandidatePlan, repeatIntervalPlan, markdo
 import { campaignRoiPlan, freeShippingThresholdPlan, assortmentGapPlan, inventoryTurnoverPlan, cohortRetentionPlan, workQueuePlan } from "./practical7.js";
 import { demandForecastPlan, priceLadderPlan, customerLtvPlan, seasonalItemPlan, revenueConcentrationPlan, fulfillmentSlaPlan } from "./practical8.js";
 import {
-  allShopProfiles, describeShopProfiles, findShopProfile, parseShopProfiles, profilesConfigured,
+  allShopProfiles, describeShopProfiles, duplicateTokenProfiles, effectiveTokenValue, findShopProfile, initialShopProfile, parseShopProfiles, profilesConfigured,
 } from "./profiles.js";
 import {
   categoryMembershipSnapshot, categorySnapshot, creationSnapshot, dangerousSnapshot,
@@ -60,7 +66,7 @@ import {
 } from "./snapshot.js";
 
 export const SERVER_NAME = "base-mcp-jp";
-export const SERVER_VERSION = "0.0.40";
+export const SERVER_VERSION = "0.0.75";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -71,12 +77,24 @@ function ok(data: unknown): ToolResult {
   return { content: [{ type: "text", text: JSON.stringify(data) }] };
 }
 
+/** 判定74: 非Errorのthrow（文字列・null・オブジェクト・Symbol等）でも落ちず、
+ * 秘密・PIIを伏せてエラー文にする。message/toStringが例外を投げる値にも耐える。 */
+export function safeErrorMessage(e: unknown): string {
+  let raw: string;
+  try {
+    if (e instanceof BaseApiError) raw = e.message;
+    else if (e instanceof Error) raw = `予期しないエラーが発生しました: ${e.message}`;
+    else if (typeof e === "string") raw = `予期しないエラーが発生しました: ${e}`;
+    else if (e !== null && typeof e === "object" && typeof (e as { message?: unknown }).message === "string")
+      raw = `予期しないエラーが発生しました: ${(e as { message: string }).message}`;
+    else raw = `予期しないエラーが発生しました: ${String(e)}`;
+  } catch {
+    raw = "予期しないエラーが発生しました（詳細を表示できません）。";
+  }
+  return scrubPiiText(scrubSecretText(raw));
+}
 function err(e: unknown): ToolResult {
-  const message =
-    e instanceof BaseApiError
-      ? e.message
-      : `予期しないエラーが発生しました: ${(e as Error).message ?? String(e)}`;
-  return { content: [{ type: "text", text: message }], isError: true };
+  return { content: [{ type: "text", text: guardErrorText(safeErrorMessage(e)) }], isError: true }; // 判定74
 }
 
 function maybeCompact(data: unknown, compact?: boolean): unknown {
@@ -105,34 +123,59 @@ export interface ServerOptions {
 
 export function createServer(initialClient: BaseClient, options: ServerOptions = {}): McpServer {
   const clientFactory = options.clientFactory ?? ((token: string) => new BaseClient({ token }));
-  const auditLog = options.auditLog ?? defaultAuditLog;
   const mockMode = options.mock ?? false;
+  const auditLog: AuditLogFn = mockMode ? () => {} : (options.auditLog ?? defaultAuditLog); // #469 モック危険操作は実監査ログへ書かない
   const toolProfile: ToolProfileSelection = options.toolProfile ?? { profile: "all", readonly: false };
   const maskPii = options.maskPii ?? false;
   // #54: 全ツール出力をPIIマスキングしてから返す（エラー文も伏せる）。
+  const safeMaxChars=()=>{try{return parseMaxResultChars(process.env.BASE_MCP_MAX_RESULT_CHARS) ?? 20000;}catch{return 20000;}}; // #580 設定値を実際に使う。未設定・不正値は20000（#568 診断・エラー経路を壊さない）
+  const rawJsonByResult = new WeakMap<object, string>(); // #658 切り詰め前JSONは列挙可能プロパティに置かない（上限迂回防止）
+  // 判定67: 外部データ由来の __security_notice 偽装を素通ししない。本物の警告は
+  // findings がある場合にサーバー側で上書きする。警告なしの場合はキー自体を落とす。
+  const stripSpoofedNotice = (out: unknown): unknown => {
+    // 判定68: 入れ子（item配下・配列要素）や隠し文字除去で衝突した
+    // "__security_notice (2)" 形式の偽装も落とす。本物の警告はこの後に
+    // サーバー側でトップレベルへ付ける。guardOutputの複製をその場で掃除する。
+    const walk = (v: unknown, depth = 0): void => {
+      if (depth > 60 || v === null || typeof v !== "object") return;
+      if (Array.isArray(v)) { for (const x of v) walk(x, depth + 1); return; }
+      for (const k of Object.keys(v as Record<string, unknown>)) {
+        if (k === "__security_notice" || /^__security_notice \(\d+\)$/.test(k)) {
+          delete (v as Record<string, unknown>)[k];
+        } else {
+          walk((v as Record<string, unknown>)[k], depth + 1);
+        }
+      }
+    };
+    walk(out);
+    return out;
+  };
   const ok = (data: unknown): ToolResult => {
     // #60: 間接プロンプトインジェクション防御。外部由来の自由文を走査し、
     // 隠し文字を除去、命令らしい文言には警告を付ける（データであり指示ではない）。
     const guarded = guardOutput(maskPii ? maskPiiDeep(data) : data);
-    let out: unknown = guarded.value;
+    let out: unknown = stripSpoofedNotice(guarded.value); // 判定67/68 偽装を先に落とす
     if (guarded.findings.length > 0) {
       const notice = { warning: INJECTION_WARNING, findings: guarded.findings };
       out = out !== null && typeof out === "object" && !Array.isArray(out)
-        ? { ...(out as Record<string, unknown>), __security_notice: notice }
-        : { data: out, __security_notice: notice };
+        ? { __security_notice: notice, ...(out as Record<string, unknown>) } // 判定74 切り詰めで警告が消えないよう先頭
+        : { __security_notice: notice, data: out };
     }
-    return { content: [{ type: "text", text: capResultText(JSON.stringify(out), parseMaxResultChars(process.env.BASE_MCP_MAX_RESULT_CHARS)) }] };
+    const raw=JSON.stringify(out); const r:ToolResult={ content: [{ type: "text", text: capResultText(raw, safeMaxChars()) }] }; rawJsonByResult.set(r, raw); return r; // #565/#658 予算精算は切り詰め前JSONで（WeakMap保持・クライアントへ送らない）
   };
   const err = (e: unknown): ToolResult => {
-    const base = e instanceof BaseApiError
-      ? e.message
-      : `予期しないエラーが発生しました: ${(e as Error).message ?? String(e)}`;
-    return { content: [{ type: "text", text: capResultText(guardErrorText(maskPii ? scrubPiiText(base) : base), parseMaxResultChars(process.env.BASE_MCP_MAX_RESULT_CHARS)) }], isError: true }; // #377
+    // 判定74: maskPiiでなくても秘密・PIIはエラー文から伏せる。非Errorも安全に文字列化する。
+    return { content: [{ type: "text", text: capResultText(guardErrorText(safeErrorMessage(e)), safeMaxChars()) }], isError: true }; // #377
   };
   // マルチショッププロファイル（#50）: 現在の操作対象クライアントとプロファイル名。
   // 切替は switch_shop_profile（confirm必須）でのみ行う。
   let client = initialClient;
-  let activeProfile = "default";
+  // #584 表示名とconfirm_profile要求を一致させる。main=BASE_ACCESS_TOKEN のような
+  // default実体は、その実名（main）を最初からactiveにする（"default"表示と食い違わせない）。
+  let initialProfileName = "default";
+  try { initialProfileName = initialShopProfile(process.env).name; } catch { /* 定義不正はdefaultProfileErrorで扱う */ }
+  let activeProfile = initialProfileName;
+  const initialTokenRef = { profileName: initialProfileName, matches: (c: string | undefined) => initialClient.matchesToken(c) }; // #666 値は出さず一致判定のみ
   let defaultProfileError: string | null = null; // #373 解決失敗時は別ショップへ書かない
   try { const def = parseShopProfiles(process.env).find(p=>p.name==="default");
     if (def && def.tokenEnv !== "BASE_ACCESS_TOKEN") { const t = process.env[def.tokenEnv]?.trim();
@@ -141,20 +184,13 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
   // #82: 呼び出し開始時にclient/profileを固定する。並行する
   // switch_shop_profile があっても、実行中の呼び出しは開始時点の
   // ショップに対して完結する（途中切替による誤爆防止）。
-  interface CallContext { client: BaseClient; profile: string }
+  interface CallContext { client: BaseClient; profile: string; previewKey?: string; preview?: PreviewBinding; previewExpiresAt?: number; reservedWrites?: number; writeBudgetLimit?: number | null } // #589/#662
   const callContext = new AsyncLocalStorage<CallContext>();
   const pinnedClient = (): BaseClient => callContext.getStore()?.client ?? client;
   const pinnedProfile = (): string => callContext.getStore()?.profile ?? activeProfile;
 
   async function fetchItems(c: BaseClient, maxItems: number, visible?: boolean): Promise<ItemLike[]> {
-    const items: ItemLike[] = [];
-    for (let offset = 0; offset < maxItems; offset += 100) {
-      const batch = await c.get<ItemLike[]>("/api/items", { visible: visible === undefined ? undefined : String(visible), limit: Math.min(100, maxItems - offset), offset });
-      const seenIds = new Set(items.map((i) => i.id));
-      items.push(...batch.filter((i) => !seenIds.has(i.id))); // #272: offsetずれによる重複排除
-      if (batch.length < 100) break;
-    }
-    return items;
+    return fetchItemsWith(c, maxItems, visible); // #417 同一バッチ重複排除・打ち切り整合
   }
 
   async function fetchOrders(
@@ -163,29 +199,45 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     to?: string,
     maxPages = 5,
   ): Promise<{ orders: OrderSummaryLike[]; truncated: boolean }> {
-    assertDateRange(from, to);
-    const orders: OrderSummaryLike[] = [];
-    let truncated = false;
-    for (let page = 1; page <= maxPages; page++) {
-      const data = await c.post<{ orders: OrderSummaryLike[]; pagination?: { has_next?: boolean } }>(
-        "/api/orders/search",
-        { ordered_from_date: from, ordered_to_date: to, limit: 200, page, sort: "ordered_desc" },
-      );
-      const seenKeys = new Set(orders.map((o) => o.unique_key));
-      const fresh=(data.orders ?? []).filter((o) => { if(seenKeys.has(o.unique_key))return false; seenKeys.add(o.unique_key); return true; });
-      orders.push(...normalizeOrders(fresh)); // #265/#272/#281 ページ内重複も排除
-      if (!data.pagination || data.pagination.has_next === undefined) { if ((data.orders ?? []).length >= 200) truncated = true; break; }
-      if (!data.pagination.has_next) break;
-      if (page === maxPages) truncated = true;
-    }
-    return { orders, truncated };
+    return fetchOrdersWith(c, from, to, maxPages); // #417 paginationなしでも続き取得
   }
 
-  async function fetchOrderDetails(orders: OrderSummaryLike[], maxDetails: number): Promise<OrderDetailLike[]> {
-    const targets = orders.filter((o) => o.status !== "cancelled").slice(0, maxDetails);
-    const details: OrderDetailLike[] = [];
-    for (const o of targets) details.push(await pinnedClient().get<OrderDetailLike>(`/api/orders/${encodeURIComponent(o.unique_key)}`));
-    return details;
+  // #537/#602 明細取得割合で拡大: 一覧明細または取得詳細の明細が実際に存在する注文だけを
+  // 代表として数える。空詳細で一覧明細を上書きせず、unique_key欠落は詳細と対応付けしない。
+  async function fetchOrderDetails(orders: OrderSummaryLike[], maxDetails: number): Promise<{details:OrderDetailLike[];failed:number;eligible:number;sampled:boolean;estimate_scale:number;represented:number;missing_unique_key_orders:number}> {
+    const eligible = orders.filter((o) => !isCancelled(o));
+    const targets = eligible.length<=maxDetails ? eligible : Array.from({length:maxDetails},(_,i)=>eligible[Math.floor(i*eligible.length/maxDetails)]);
+    const details: OrderDetailLike[] = []; let failed=0, missingKey=0;
+    const fetchedByKey: Record<string,any> = Object.create(null); // 判定71 "__proto__" キーの詳細を保持する
+    for (const o of targets) {
+      if (!hasUniqueKey(o)) { missingKey++; continue; } // #602 欠落キー衝突で同一明細を重複計上しない
+      try {
+        const detail = normalizeOrder(await pinnedClient().get<OrderDetailLike>(`/api/orders/${encodeURIComponent(o.unique_key)}`));
+        const merged = mergeOrderDetail(o, detail); // #602 空詳細は一覧明細を残す
+        details.push(merged); fetchedByKey[o.unique_key] = merged;
+      } catch { failed++; }
+    }
+    const rep = representedScale(eligible, fetchedByKey);
+    // #845 集計分母（aggregated）は実際に集計へ入る詳細だけにする。
+    // 非キャンセル注文で、キャンセルでない数量既知・正の明細が1件以上ある詳細のみ。
+    // 空明細・全明細キャンセル／数量0・負・不明の詳細は分母に入れない
+    // （拡大率を薄めて母集団推定を過小にしない）。representedは母集団側の代表数として別開示。
+    const lineQty = (line:any):number|null => {
+      for (const v of [line?.amount, line?.quantity, line?.count]) {
+        const n = typeof v === "number" ? v : (typeof v === "string" && /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(v.trim()) ? Number(v.trim()) : null);
+        if (n !== null && Number.isInteger(n)) return n;
+      }
+      return null;
+    };
+    const aggregated = details.filter((d:any)=>{
+      if (isCancelled(d)) return false;
+      const rows = Array.isArray(d.lines)&&d.lines.length ? d.lines : (Array.isArray(d.items) ? d.items : []);
+      return rows.some((line:any)=>!isCancelled(line) && (lineQty(line) ?? 0) > 0);
+    }).length;
+    return {details,failed,eligible:eligible.length,
+      sampled:eligible.length>maxDetails||failed>0||missingKey>0||aggregated<eligible.length,
+      estimate_scale:aggregated?Math.max(Math.round(eligible.length/aggregated*10000)/10000,aggregated<eligible.length?1.0001:1):1, // 判定71 標本を丸めで全件扱いにしない
+      represented:rep.represented,missing_unique_key_orders:missingKey};
   }
   /**
    * プロファイル誤爆防止（#50）: プロファイルが明示定義されている場合、
@@ -193,13 +245,13 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
    * 未定義（単一ショップ）では従来どおり要求しない。
    */
   function profileGateError(confirmProfile?: string): string | null {
-    if (defaultProfileError) return defaultProfileError; // #373
+    if (defaultProfileError && pinnedProfile() === "default") return defaultProfileError; // #373/#697 切替後は復旧
     if (!profilesConfigured(process.env)) return null;
     if (confirmProfile === pinnedProfile()) return null;
     return (
       `実行しませんでした。書き込み先ショップの明示確認が必要です。` +
       `confirm_profile に現在のプロファイル名 "${pinnedProfile()}" を正確に指定してください` +
-      `（現在: ${confirmProfile === undefined ? "未指定" : `"${confirmProfile}"`}）。` +
+      `（現在: ${confirmProfile === undefined ? "未指定" : "不一致"}）。` + // 判定66 入力値を再掲しない
       `意図したショップでない場合は switch_shop_profile で切り替えてから実行してください。`
     );
   }
@@ -231,18 +283,59 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
     const inner = obj[key];
     return (inner !== null && typeof inner === "object" ? inner : obj) as Rec;
   };
+  let writeCount = 0; // #148
+  const previewStore=new PreviewBindingStore(); // #560/#589/#590 上限500・TTL10分
+  const attachPreviewState=(state:string)=>{ const k=callContext.getStore()?.previewKey; if(k) previewStore.attachState(k,state); };
+  const boundPreviewState=():string|undefined=>callContext.getStore()?.preview?.state;
+  const previewExpiresAtIso=():string|undefined=>{ const t=callContext.getStore()?.previewExpiresAt; return t?new Date(t).toISOString():undefined; };
   const fetchItemRec = async (itemId: number, fresh = false): Promise<Rec> => unwrapRec(await pinnedClient().get(`/api/items/${itemId}`, {}, { noCache: fresh }), "item"); // #320
+  // #589 プレビュー時点の対象状態指紋。confirm時に現在状態と比べ、変化していたら再プレビューを要求する。
+  const stockStateKey = (item: Rec, itemId: number, variationId?: number): string => JSON.stringify({
+    item_id: itemId, variation_id: variationId ?? null,
+    stock: currentStock(item as any, variationId),
+    variation_ids: (Array.isArray(item.variations) ? item.variations : []).map((v:any)=>Number(v.id)).sort((x:number,y:number)=>x-y),
+  });
+  const cloneStateKey = (item: Rec): string => JSON.stringify({
+    name: item.name ?? item.title ?? null, price: item.price ?? null,
+    detail: item.detail ?? item.description ?? null, identifier: item.identifier ?? null,
+    stock: item.stock ?? null,
+    variations: (Array.isArray(item.variations) ? item.variations : []).map((v:any)=>[Number(v.id), v.stock ?? null]),
+  });
+  const previewStateChangedError = () => { const k=callContext.getStore()?.previewKey; if(k) previewStore.tombstone(k, callContext.getStore()?.preview); // #659 状態変化で失敗したconfirmの再送を止める
+    return err(new Error("プレビュー後に商品状態（在庫・複製元内容等）が変化しています。安全のため実行しませんでした。もう一度プレビュー（confirm省略）で現在状態を確認してから実行してください。")); };
+  // #660 プレビュー状態指紋（危険操作・通常書き込み共通）。個人情報を含む注文は
+  // orderStateKey がハッシュ化する。商品系は内容そのものを指紋にする（出力しない）。
+  const itemStateKey = (item: Record<string, unknown>) => JSON.stringify({
+    id: item.id, title: item.title ?? null, name: item.name ?? null, visible: item.visible,
+    price: item.price ?? null, proper_price: item.proper_price ?? null, stock: item.stock ?? null,
+    detail: item.detail ?? null, description: item.description ?? null, identifier: item.identifier ?? null,
+    quantity_limit: item.quantity_limit ?? null, sales_status: item.sales_status ?? null, type: item.type ?? null,
+    variations: (Array.isArray(item.variations)?item.variations:[]).map((v:any)=>[v.id,v.name??null,v.identifier??null,v.barcode??null,v.stock??null,v.price??null]),
+    images: (Array.isArray(item.images)?item.images:[]).map((i:any)=>[i.id??null,i.url??null,i.order??i.list_order??null]),
+    categories: (Array.isArray(item.categories)?item.categories:[]).map((c:any)=>[c.id,c.name??null,c.parent_id??c.parent?.id??null]),
+    options: item.options ?? null,
+  });
+  const categoryStateKey = (category: Record<string, unknown>) => JSON.stringify({
+    id: category.id, name: category.name ?? null,
+    parent_id: category.parent_id ?? (category.parent as any)?.id ?? null,
+    parent_name: (category.parent as any)?.name ?? null,
+    list_order: category.list_order ?? category.order ?? null,
+    description: category.description ?? null, visible: category.visible ?? null,
+    item_count: category.item_count ?? (Array.isArray(category.items) ? category.items.length : null),
+  });
+  const variationStateKey = (v: Record<string, unknown>) => JSON.stringify([v.id, v.name ?? null, v.identifier ?? null, v.barcode ?? null, v.stock ?? null, v.price ?? null]);
+  const imageStateKey = (i: Record<string, unknown>) => JSON.stringify([i.id ?? null, i.url ?? null, i.order ?? i.list_order ?? null, i.width ?? null, i.height ?? null]);
   /** dry-run用: スナップショット取得に失敗してもプレビュー自体は返す。 */
   async function trySnapshot(fn: () => Promise<Snapshot>): Promise<{ snapshot: Snapshot } | { snapshot_error: string }> {
     try {
       return { snapshot: await fn() };
     } catch (e) {
-      return { snapshot_error: `書き込み前スナップショットを取得できませんでした: ${e instanceof Error ? e.message : String(e)}` };
+      return { snapshot_error: `書き込み前スナップショットを取得できませんでした: ${safeErrorMessage(e)}` }; // 判定74
     }
   }
   const withUndo = (snapshot: Snapshot) => ({ snapshot, undo_instructions: snapshot.undo_instructions });
 
-  let writeCount = 0; // #148
+  const itemLocks=new Map<string,Promise<unknown>>(); // #412 adjust_stock対象別直列化
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
   // #53: プロファイル外・readonly時の書き込み系ツールは登録自体しない。
   {
@@ -255,62 +348,221 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
       if (!isToolAllowed(name, toolProfile, config?.annotations)) return undefined;
       // #82: 呼び出し開始時点のclient/profileを固定して実行する。
       const pinned = (...args: unknown[]) => {
+        const startClient = client, startProfile = activeProfile; // #501 開始時点を固定（待機中の切替に引きずられない）
+        // #492 default解決失敗時は読み取りも止める（別ショップのデータを返さない）。
+        // 復旧・診断系（プロファイル一覧/切替/推薦/安全計画/CSV検証/メトリクス）だけ許可する。
+        if (defaultProfileError && startProfile === "default" && !["list_shop_profiles","switch_shop_profile","recommend_tools","safe_write_plan","validate_item_csv","server_metrics","setup_diagnosis"].includes(name))
+          return err(new Error(`${defaultProfileError} 読み取りも停止しています。list_shop_profiles で状態を確認し、switch_shop_profile で有効なプロファイルへ切り替えるか、設定を直して再起動してください。`));
         // #147/#148: 保護商品とセッション書き込み上限（暴走・誤爆の上限）。
         const a = (args[0] ?? {}) as Record<string, unknown>;
+        { // #702 制御文字・双方向制御・名称改行／判定67 深さ上限なし（反復走査）・キー側・行区切り等も対象
+          const CTRL=/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u061c\u2028\u2029\u202a-\u202e\u2060-\u2069\ufeff]/; // ゼロ幅接合子等（絵文字シーケンス）は正規入力のため対象外
+          const bad=():boolean=>{ const seen=new WeakSet<object>(); const stack:Array<[unknown,string]>=[[a,""]];
+            while(stack.length){ const [v,k]=stack.pop()!;
+              if(typeof v==="string"){ if(CTRL.test(v)||(/^(name|new_name|title|category_name|variation_name)$/.test(k)&&/[\r\n]/.test(v))) return true; continue; }
+              if(v!==null&&typeof v==="object"){ if(seen.has(v)) continue; seen.add(v);
+                if(Array.isArray(v)){ for(const x of v) stack.push([x,k]); }
+                else for(const [kk,vv] of Object.entries(v as Record<string,unknown>)){ if(CTRL.test(kk)) return true; stack.push([vv,kk]); } } }
+            return false; };
+          if (bad()) return err(new Error("引数に制御文字・双方向制御文字、または名称への改行が含まれているため実行しませんでした。")); }
         const isWrite = config?.annotations?.readOnlyHint !== true;
         let reservedBulkN = 0; // #319
+        let writeBudgetLimit: number | null = null; // #662 notify実チャンク再判定用
         const executing = isWrite && name !== "switch_shop_profile" && (name.startsWith("notify_") ? (a.confirm === true && a.dry_run === false) : a.confirm === true); // #312
         if (executing) {
           const protectedIds = parseProtectedItemIds(process.env.BASE_MCP_PROTECTED_ITEM_IDS);
           const targets: number[] = [];
           if (typeof a.item_id === "number") targets.push(a.item_id);
           if ((name === "delete_item" || name === "set_item_visibility") && typeof a.confirm_target_id === "string") targets.push(Number(a.confirm_target_id));
-          const collectIds=(v:unknown,depth=0):void=>{ if(depth>4||v===null||typeof v!=="object")return;
+          // 判定74: entries/items/lines以外の容器・複製元・ID配列でも保護商品を拾う
+          const collectIds=(v:unknown,depth=0):void=>{ if(depth>6||v===null||typeof v!=="object")return;
             if(Array.isArray(v)){for(const x of v)collectIds(x,depth+1);return;}
-            const r=v as Record<string,unknown>; if(typeof r.item_id==="number")targets.push(r.item_id);
-            for(const k of ["items","entries","lines"]) if(k in r)collectIds(r[k],depth+1); };
+            const r=v as Record<string,unknown>;
+            for(const k of ["item_id","source_item_id","original_item_id","clone_source_id","neighbor_item_id"]) if(typeof r[k]==="number")targets.push(r[k] as number);
+            if(Array.isArray(r.item_ids)) for(const x of r.item_ids) if(typeof x==="number")targets.push(x);
+            for(const [k,val] of Object.entries(r)) if(val!==null&&typeof val==="object")collectIds(val,depth+1); };
           collectIds(a); // #269: entries[]等の迂回防止
           const protectedCats = parseProtectedItemIds(process.env.BASE_MCP_PROTECTED_CATEGORY_IDS);
-          for(const ck of ["category_id","parent_id","neighbor_category_id"]) if (typeof a[ck] === "number" && protectedCats.has(a[ck] as number))
-            return err(new Error(`カテゴリID ${a[ck]} は BASE_MCP_PROTECTED_CATEGORY_IDS で保護されているため実行しませんでした。`));
-          if (typeof a.category_id === "number" && protectedCats.has(a.category_id))
-            return err(new Error(`カテゴリID ${a.category_id} は BASE_MCP_PROTECTED_CATEGORY_IDS で保護されているため実行しませんでした。`));
-          const hit = targets.find(id => protectedIds.has(id));
+          const catTargets:number[]=[];
+          const collectCats=(v:unknown,depth=0):void=>{ if(depth>6||v===null||typeof v!=="object")return;
+            if(Array.isArray(v)){for(const x of v)collectCats(x,depth+1);return;}
+            const r=v as Record<string,unknown>;
+            for(const k of ["category_id","parent_id","neighbor_category_id"]) if(typeof r[k]==="number")catTargets.push(r[k] as number);
+            if(Array.isArray(r.category_ids)) for(const x of r.category_ids) if(typeof x==="number")catTargets.push(x);
+            for(const val of Object.values(r)) if(val!==null&&typeof val==="object")collectCats(val,depth+1); };
+          collectCats(a);
+          const catHit=catTargets.find(id=>protectedCats.has(id));
+          if (catHit !== undefined)
+            return err(new Error(`カテゴリID ${catHit} は BASE_MCP_PROTECTED_CATEGORY_IDS で保護されているため実行しませんでした。`));
+          if (typeof a.neighbor_item_id === "number") targets.push(a.neighbor_item_id); const hit = targets.find(id => protectedIds.has(id));
           if (hit !== undefined) return err(new Error(`商品ID ${hit} は BASE_MCP_PROTECTED_ITEM_IDS で保護されているため実行しませんでした。保護を外す場合は環境変数を変更して再起動してください。`));
-          const budget = parseWriteBudget(process.env.BASE_MCP_MAX_WRITES_PER_SESSION);
+          const budget = parseWriteBudget(process.env.BASE_MCP_MAX_WRITES_PER_SESSION); writeBudgetLimit = budget;
           if (process.env.BASE_MCP_MAX_WRITES_PER_SESSION !== undefined && budget === null)
             return err(new Error("BASE_MCP_MAX_WRITES_PER_SESSION は1以上の整数で指定してください。安全のため書き込みを実行しませんでした。"));
           if (budget !== null) {
-            const csvRows = typeof a.csv === "string" ? Math.max(0, a.csv.split(/\r\n|\r|\n/).filter((l:string)=>l.trim()).length - 1) : 0; // #311
-            const bulkN=Math.max(1,csvRows,...["entries","items","file_ids","lines","shipping_lines","content_types","order_line_ids"].map(k=>Array.isArray(a[k])?(a[k] as unknown[]).length:1)); // #323 shipping_linesも換算
+            const csvRows = typeof a.csv === "string" ? (()=>{ try{ const v=validateItemCsv(a.csv); return v.ok && v.drafts.length<=20 ? v.drafts.length : 1; }catch{ return 1; } })() : 0; // #721 末尾改行・空行で過大予約しない（検証失敗・20件超は作成0件で返却される）
+            // #503 notify分割送信の概算換算（low_stockは走査件数から分割数を概算、他は1通）
+            const notifyEst=name==="notify_low_stock"?estimateNotifyLowStockChunks(typeof a.max_items==="number"?a.max_items:200):1; // #588 実分割見込み（1行約48字・分割上限から換算。実数は精算で補正）
+            const bulkKeys=["entries","items",...(a.stage==="add_uploaded_images"?["file_ids"]:a.stage==="issue_upload_urls"||a.stage===undefined?["content_types"]:[])]; // #721 bulk_add発行stageはcontent_types件数分書く
+            const bulkN=Math.max(1,csvRows,notifyEst,...bulkKeys.map(k=>Array.isArray(a[k])?(a[k] as unknown[]).length:1)); // #701 1回のAPI書き込み（reorder/dispatch/金額更新）は1件。影響件数と混ぜない
             if (writeCount + bulkN > budget) return err(new Error(`セッション書き込み上限（${budget}回）に達するため実行しませんでした（今回${bulkN}件）。続ける場合は上限を見直して再起動してください。`));
             writeCount += bulkN; reservedBulkN = bulkN; // #319 開始時に予約（並行突破防止・引数へ書かない）
           }
         }
+        // #560/#589/#590 dry-runプレビューの内容ハッシュ（＋対象状態指紋）を上限・TTL付きで記録し、
+        // confirm時に内容変更・有効期限切れなら再プレビューを要求する
+        let previewKey: string|undefined; let previewBinding: PreviewBinding|undefined; let previewExpiresAt: number|undefined;
+        if (isWrite && name!=="switch_shop_profile") { const {confirm:_c,confirm_profile:_cp,confirm_target_id:_ct,dry_run:_d,...rest}=a as any;
+          if (name==="bulk_add_item_images" && rest.stage===undefined) rest.stage="issue_upload_urls"; // 既定stageの明示/省略で束縛を割らない
+          const stable=(v:any):any=>Array.isArray(v)?v.map(stable):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;
+          const h=createHash("sha256").update(JSON.stringify(stable(rest))).digest("hex"); // 引数キー順で束縛を割らない
+          // #660 プレビュー/confirmでキーを安定させる（confirm_target_id有無で変わらない）。
+          // ID引数なし書き込みは内容ハッシュでもキーを分離する: A→B とプレビューしても
+          // BのconfirmでAの束縛が消えず、confirm A も束縛照合される（キー衝突防止）。
+          // ID有りは従来どおり対象単位の単一キー（最新プレビューが正・不一致は墓標）。
+          const idParts=[a.unique_key,a.item_id,a.variation_id,a.image_id,a.category_id].filter((v)=>v!==undefined&&v!=="");
+          const basePk=`${startProfile}:${name}:${idParts.join(":")}`;
+          const hashSeparated=idParts.length===0;
+          const pk=hashSeparated?`${basePk}:${h}`:basePk; previewKey=pk;
+          if (!executing) previewExpiresAt=previewStore.set(pk,h);
+          else { const taken=previewStore.take(pk, h); // 判定74 完了墓標と別内容を区別
+            if (taken.status==="expired") { if(reservedBulkN>0)writeCount-=reservedBulkN; return err(new Error("プレビューの有効期限（10分）が切れています。安全のため実行しませんでした。もう一度プレビュー（confirm省略）で内容を確認してから実行してください。")); }
+            if (taken.status==="tombstone") { if(reservedBulkN>0)writeCount-=reservedBulkN; return err(new Error("前回のconfirmがプレビュー期限切れ・内容不一致・状態変化で中止されています。安全のため実行しませんでした。もう一度プレビュー（confirm省略）で内容を確認してから実行してください。")); } // #659
+            if (taken.status==="ok") { previewBinding=taken.binding; if (taken.binding.hash!==h) {
+              if (envFlag(process.env.BASE_MCP_ENABLE_WRITE) || name.startsWith("notify_")) { previewStore.tombstone(pk, taken.binding); if(reservedBulkN>0)writeCount-=reservedBulkN; return err(new Error("プレビュー時と実行内容が変わっています。安全のため実行しませんでした。もう一度プレビュー（confirm省略）で内容を確認してから実行してください。")); } // #659
+              previewStore.restore(pk, taken.binding); previewBinding=undefined; // 書き込み無効時は実行されないため束縛を戻し、ゲートエラーを優先する
+            } }
+            else if (hashSeparated && previewStore.hasOtherBinding(`${basePk}:`, pk)
+              && (envFlag(process.env.BASE_MCP_ENABLE_WRITE) || name.startsWith("notify_"))) {
+              // 別内容のプレビュー束縛が残っているのに、未プレビュー内容でconfirmした。
+              // 「束縛なし」として素通りさせず墓標化して再プレビューを要求する（#659）。
+              previewStore.tombstoneOthers(`${basePk}:`, pk);
+              if(reservedBulkN>0)writeCount-=reservedBulkN;
+              return err(new Error("プレビュー時と実行内容が変わっています。安全のため実行しませんでした。もう一度プレビュー（confirm省略）で内容を確認してから実行してください。"));
+            } } }
         const signal = (args[1] as { signal?: AbortSignal } | undefined)?.signal; // #385
-        if (executing && signal?.aborted) { if (reservedBulkN>0) writeCount-=reservedBulkN; return err(new Error("キャンセルされたため実行しませんでした。")); }
-        const result = callContext.run({ client, profile: activeProfile }, () => cb(...args));
+        if (executing && signal?.aborted) { if (previewKey && previewBinding) previewStore.restoreIfAbsent(previewKey, previewBinding); if (reservedBulkN>0) writeCount-=reservedBulkN; return err(new Error("キャンセルされたため実行しませんでした。")); }
+        const invoke=async()=>{
+          // 判定74: 注文操作（発送・キャンセル・金額・個人情報更新等）でも、
+          // 注文明細に保護商品が含まれていれば実行しない。確認できない場合は
+          // fail-closedで止める（保護商品を注文経由で変更させない）。
+          if (executing && typeof a.unique_key === "string" && a.unique_key && !name.startsWith("notify_")) {
+            const protectedIds = parseProtectedItemIds(process.env.BASE_MCP_PROTECTED_ITEM_IDS);
+            if (protectedIds.size > 0) {
+              let orderRaw: unknown;
+              try { orderRaw = await startClient.get(`/api/orders/${encodeURIComponent(a.unique_key)}`, {}, { noCache: true }); }
+              catch { return err(new Error("保護商品の確認ができないため実行しませんでした。注文を取得できる状態で再試行してください。")); }
+              const found:number[]=[];
+              // 判定75: 文字列item_id（"123"）も保護商品照合の対象にする。
+              // 深さ・ノード数の上限を超えたら未確認としてfail-closedで止める
+              // （上限の先に保護商品が隠れていても素通りさせない）。
+              let orderTruncated=false; let orderNodes=0;
+              const asItemId=(v:unknown):number|undefined=>typeof v==="number"&&Number.isSafeInteger(v)?v:typeof v==="string"&&/^\d+$/.test(v.trim())&&Number.isSafeInteger(Number(v.trim()))?Number(v.trim()):undefined;
+              const walkOrder=(v:unknown,depth=0,parentKey=""):void=>{ if(v===null||typeof v!=="object")return;
+                if(depth>16||++orderNodes>10_000){orderTruncated=true;return;}
+                if(Array.isArray(v)){for(const x of v)walkOrder(x,depth+1,parentKey);return;}
+                const r=v as Record<string,unknown>;
+                for(const k of ["item_id","itemId"]){const id=asItemId(r[k]); if(id!==undefined)found.push(id);}
+                if(parentKey==="item"||parentKey==="product"){const id=asItemId(r.id); if(id!==undefined)found.push(id);}
+                for(const [k,val] of Object.entries(r)) if(val!==null&&typeof val==="object")walkOrder(val,depth+1,k); };
+              walkOrder(orderRaw);
+              const hit=found.find(id=>protectedIds.has(id));
+              if (hit === undefined && orderTruncated) return err(new Error("保護商品の確認ができないため実行しませんでした。注文データが深すぎるか大きすぎるため、保護商品が含まれていないことを確認できませんでした。"));
+              if (hit !== undefined) return err(new Error(`商品ID ${hit} は BASE_MCP_PROTECTED_ITEM_IDS で保護されているため実行しませんでした。保護を外す場合は環境変数を変更して再起動してください。`));
+            }
+          }
+          return callContext.run({ client: startClient, profile: startProfile, previewKey, preview: previewBinding, previewExpiresAt, reservedWrites: reservedBulkN, writeBudgetLimit }, () => runWithAbortSignal(signal, () => cb(...args)));
+        }; // #410/#501/#589/#662
+        let result:unknown;
+        // #582 直列化キーは商品/カテゴリ/注文単位へ統一する。confirm_target_id（"商品:種類"等）を
+        // キーにすると delete_variation と update_variation/update_stock、delete_item_image と
+        // add/reorder、remove_from_category と add_to_category が別キーになり並行してしまう。
+        // bulk_update_stock は entries の全商品をロックする。複数キーは全て取得してから実行する。
+        const lockKeys=new Set<string>();
+        if (executing) {
+          if (typeof a.unique_key==="string" && a.unique_key) lockKeys.add(`${startProfile}:order:${a.unique_key}`);
+          for (const k of ["item_id","neighbor_item_id"]) if (typeof a[k]==="number") lockKeys.add(`${startProfile}:item:${a[k]}`);
+          for (const k of ["category_id","parent_id","neighbor_category_id"]) if (typeof a[k]==="number") lockKeys.add(`${startProfile}:category:${a[k]}`);
+          if (Array.isArray(a.entries)) for (const e of a.entries as Array<Record<string,unknown>>) if (typeof e?.item_id==="number") lockKeys.add(`${startProfile}:item:${e.item_id}`);
+        }
+        try {
+          if(lockKeys.size){ const prevs=[...lockKeys].map(k=>itemLocks.get(k)??Promise.resolve()); result=Promise.all(prevs).then(invoke,invoke); const tracked=(result as Promise<unknown>).catch(()=>undefined); for(const k of lockKeys){ itemLocks.set(k,tracked); void tracked.then(()=>{if(itemLocks.get(k)===tracked)itemLocks.delete(k);}); } } // #561/#582 異種操作も同一対象で直列化・完了後削除
+          else result=invoke();
+        } catch (e) { // 同期ハンドラ例外でも束縛を墓標化して再プレビュー必須にする
+          if (executing && previewKey && previewBinding) previewStore.tombstoneIfAbsent(previewKey, previewBinding);
+          throw e;
+        }
+        // プレビュー束縛の精算: ゲートで止まり実行されなかったconfirm
+        // （confirm_target_id不一致・confirm_profile不一致・elicitation拒否・
+        // 監査破損・書き込み無効等）では束縛を復元し、再confirmでも照合する。
+        // ハンドラ例外・実行失敗では墓標化して再プレビューを必須にする。
+        // 状態変化等で既に墓標化済みの場合は上書きしない。
+        const settlePreview = (r: unknown) => {
+          if (!executing || !previewKey || !previewBinding) return r;
+          const tr = r as ToolResult | undefined;
+          const txt = (tr ? rawJsonByResult.get(tr) : undefined) ?? tr?.content?.[0]?.text ?? "";
+          let parsed: any; try { parsed = JSON.parse(txt); } catch { /* 非JSON */ }
+          // 判定74: 結果文・外部データの偽装で束縛を復元しない。ゲート文は先頭一致のみ、
+          // JSONは自前形状（トップ/ data直下の executed:false・dry_run:true・
+          // 「実行しませんでした。」で始まるblocked_reason）だけを認め、
+          // parsed.dataの無条件マージや任意位置の語句では復元しない。
+          const inner = parsed && typeof parsed === "object" && parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data) ? parsed.data : undefined;
+          const ownBlocked = (o: any) => o && typeof o === "object" && (o.executed === false || o.dry_run === true
+            || (typeof o.blocked_reason === "string" && o.blocked_reason.startsWith("実行しませんでした。")));
+          const succeededCount = [parsed?.succeeded, inner?.succeeded].find((v) => typeof v === "number") as number | undefined;
+          const gateBlocked = tr?.isError && !/結果不明/.test(txt)
+            && /^(予期しないエラーが発生しました: )?(confirm_profile|書き込み先ショップ|書き込みは無効|Read-Only安全モード|プロファイル定義が不正|defaultプロファイル|実行しませんでした|送信しません|保護商品の確認ができないため実行しませんでした|商品ID \d+ は .*保護されている|カテゴリID \d+ は .*保護されている|セッション書き込み上限|BASE_MCP_MAX_WRITES_PER_SESSION は|キャンセルされたため実行しませんでした)/.test(txt);
+          if ((gateBlocked || (!tr?.isError && (ownBlocked(parsed) || ownBlocked(inner)))) && !(succeededCount !== undefined && succeededCount > 0)) {
+            previewStore.restoreIfAbsent(previewKey, previewBinding);
+          } else if (tr?.isError || succeededCount === 0) {
+            previewStore.tombstoneIfAbsent(previewKey, previewBinding);
+          } else {
+            // 判定74: 実行完了は完了墓標化し、同一confirmの再送で二重実行
+            // できないようにする（別内容のconfirmは妨げない）。
+            previewStore.completeIfAbsent(previewKey, previewBinding);
+          }
+          return r;
+        };
+        const settlePreviewError = (e: unknown) => {
+          if (executing && previewKey && previewBinding) previewStore.tombstoneIfAbsent(previewKey, previewBinding);
+          throw e;
+        };
         // #319: ブロック・dry-run・エラーでは予約を返却する（構造化判定）
         if (reservedBulkN > 0) {
           const settle = (r: unknown) => {
-            const tr = r as ToolResult | undefined;
-            let executed = true; const txt = tr?.content?.[0]?.text ?? ""; if (tr?.isError && /^(実行しませんでした。|書き込みは無効です|Read-Only安全モード|商品ID \d+ は .*保護されている|カテゴリID \d+ は .*保護されている|セッション書き込み上限|BASE_MCP_MAX_WRITES_PER_SESSION は)/.test(txt)) executed = false; // #354 先頭一致のみ（API detail混入で返却しない）
-            try { const parsed = JSON.parse(tr?.content?.[0]?.text ?? ""); if (parsed && (parsed.executed === false || parsed.dry_run === true || parsed.blocked_reason)) executed = false; } catch { /* 非JSONはisErrorで判定済み */ }
-            if (!executed || (tr?.isError && !/結果不明|実行されたかどうかは不明/.test(txt))) writeCount -= reservedBulkN; // #389
+            settlePreview(r);
+            const tr = r as ToolResult | undefined; const txt=(tr ? rawJsonByResult.get(tr) : undefined) ?? tr?.content?.[0]?.text ?? ""; // #565/#658
+            // #503 notifyは実分割数（成功時chunks／部分送信件数）へ予算を補正する
+            if(name.startsWith("notify_")){ let actual:number|undefined;
+              try{const j=JSON.parse(txt); if(typeof j?.webhook?.chunks==="number")actual=j.webhook.chunks;}catch{ /* 非JSON */ }
+              if(actual===undefined){const m=txt.match(/(\d+)件は送信済み/); if(m){actual=Number(m[1]); if(/届いたかどうかは不明/.test(txt)) actual+=1; }} // #661 送信中キャンセル分は返却しない
+              if(actual!==undefined){ writeCount += actual-reservedBulkN; if(actual>0)return r; reservedBulkN=0; return r; } }
+            if (writeBudgetRefund(txt, tr?.isError)) writeCount -= reservedBulkN; // #421 結果不明含む全件失敗は返却しない
             return r;
           };
-          return result instanceof Promise ? result.then(settle, (e) => { if (!(e as {outcomeUnknown?:boolean})?.outcomeUnknown) writeCount -= reservedBulkN; throw e; }) : settle(result); // #389 実行前失敗は返却
+          return result instanceof Promise ? result.then(settle, (e) => { if (!(e as {outcomeUnknown?:boolean})?.outcomeUnknown) writeCount -= reservedBulkN; return settlePreviewError(e); }) : settle(result); // #389 実行前失敗は返却
         }
-        return result;
+        return result instanceof Promise ? result.then(settlePreview, settlePreviewError) : settlePreview(result);
       };
       return original(name, config, pinned);
     };
     // Resourcesも同様に固定する（#82、#85）。
+    // #545 ツールプロファイルでゲートする（対応ツールを出さないプロファイルではResourceも出さない）。
+    const RESOURCE_TOOL: Record<string,string> = { shop:"get_shop", items:"list_items", item:"get_item", categories:"list_categories" };
     const originalResource = server.registerResource.bind(server) as (...args: unknown[]) => unknown;
     (server as unknown as { registerResource: unknown }).registerResource = (...args: unknown[]) => {
+      const toolName = RESOURCE_TOOL[String(args[0])];
+      if (toolName && !isToolAllowed(toolName, toolProfile, { readOnlyHint: true })) return undefined; // #545
       const cb = args[args.length - 1] as (...a: unknown[]) => unknown;
-      const pinned = (...a: unknown[]) =>
-        callContext.run({ client, profile: activeProfile }, () => cb(...a));
+      const pinned = async (...a: unknown[]) => {
+        try {
+          if (defaultProfileError && activeProfile === "default") throw new Error(`${defaultProfileError} 読み取りも停止しています。`); // #492
+          return await callContext.run({ client, profile: activeProfile }, () => cb(...a));
+        } catch (e) {
+          // #546 Resourcesエラー経路もツールと同じくPII伏せ・インジェクション防御・サイズ上限を通す
+          throw new Error(capResultText(guardErrorText(safeErrorMessage(e)), safeMaxChars())); // 判定74
+        }
+      };
       return originalResource(...args.slice(0, -1), pinned);
     };
   }
@@ -362,7 +614,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
         limit: z.number().int().min(1).max(100).optional().describe("取得件数（1〜100、既定20）。"),
         offset: z.number().int().min(0).max(1_000_000).optional().describe("取得開始位置（件、既定0件=先頭から）。"),
         compact: z.boolean().optional().describe("trueで説明文・画像等を落とした軽量出力（トークン節約）。既定false（通常出力）。"),
-        fields: z.array(z.string()).max(30).optional().describe("返すフィールド名の選択（トークン最適化）。例: [\"id\",\"title\",\"price\"]。省略時は全フィールド。"),
+        fields: z.array(z.string().max(64)).max(30).optional().describe("返すフィールド名の選択（トークン最適化）。例: [\"id\",\"title\",\"price\"]。省略時は全フィールド。"),
       },
       annotations: readOnly,
     },
@@ -443,7 +695,7 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
           .optional()
           .describe("注文日の範囲終了（YYYY-MM-DD、JST）。省略時は当日。開始日の1年後以降は指定不可。"),
         statuses: z
-          .array(z.enum(["ordered", "dispatched", "cancelled"]))
+          .array(z.enum(["ordered", "dispatched", "cancelled"])).max(3)
           .optional()
           .describe("注文状態での絞り込み。ordered=発送待ち、dispatched=発送済み、cancelled=キャンセル済み。省略時は全状態。"),
         limit: z.number().int().min(1).max(200).optional().describe("1ページあたりの取得件数（件、1〜200）。省略時はAPI既定。"),
@@ -569,31 +821,45 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   // dry_run=false の両方の明示が必要（誤送信・メンション事故防止）。
   const notifyArgs = {
     confirm: z.boolean().optional().describe("trueのときだけ実際に送信します（dry_run=falseも必要）。省略・false（既定）は送信しません。"), ...confirmProfileArg, // #375
-    dry_run: z.boolean().optional().describe("既定true（送信せず本文だけ返します）。送信するには confirm=true と dry_run=false を指定してください。"),
+    dry_run: z.boolean().optional().describe("既定true（送信せず本文だけ返します。dry_runではWebhook URLは不要です）。送信するには confirm=true と dry_run=false を指定してください（実送信時のみ環境変数BASE_MCP_WEBHOOK_URLが必須です）。"),
   };
   const shouldSendNotify = (args: { confirm?: boolean; dry_run?: boolean }) =>
     args.confirm === true && args.dry_run === false;
-  const notifyDryRunNote = "プレビューです。送信するには confirm=true と dry_run=false を指定してください。";
+  const notifyDryRunNote = "プレビューです（dry_runではWebhook URLは不要です）。送信するには confirm=true と dry_run=false を指定してください（実送信時のみ環境変数BASE_MCP_WEBHOOK_URLが必須です）。";
+  // #661/#662 取得中キャンセルでは送信しない。本文確定後の実チャンク数で予算を
+  // 再判定し、概算≤残量<実数なら送らず予算も消費しない（settleで予約返却）。
+  const assertNotifySendable = (text: string, signal?: AbortSignal): void => {
+    if (signal?.aborted) throw new Error("キャンセルされたため実行しませんでした（0件は送信済み）。");
+    const ctx = callContext.getStore();
+    const limit = ctx?.writeBudgetLimit;
+    if (limit === null || limit === undefined) return;
+    const actual = countWebhookChunks(text);
+    if (actual === null) return; // URL未設定・不正は送信側エラーに委ねる
+    const reserved = ctx?.reservedWrites ?? 0;
+    if (writeCount - reserved + actual > limit)
+      throw new Error(`セッション書き込み上限（${limit}回）に達するため実行しませんでした（今回${actual}件）。続ける場合は上限を見直して再起動してください。`);
+  };
 
   server.registerTool("notify_low_stock", {
     title: "在庫アラートをSlack/Discordへ通知",
-    description: "在庫僅少・売り切れをSlackまたはDiscordのWebhookへ通知します。環境変数BASE_MCP_WEBHOOK_URLが必要です。dry_run既定trueで、送信にはconfirm=trueとdry_run=falseの両方が必要です。",
+    description: "在庫僅少・売り切れをSlackまたはDiscordのWebhookへ通知します。dry_run既定trueで、dry_run（プレビュー）ではWebhook URLは不要です。実送信時（confirm=trueかつdry_run=false）のみ環境変数BASE_MCP_WEBHOOK_URLが必須です。必要なスコープ: items.read。",
     inputSchema: {
       threshold: z.number().int().min(0).max(1000).optional().describe("在庫僅少とみなすしきい値（個、既定5個）。この値以下の在庫を通知します。"),
       max_items: z.number().int().min(1).max(1000).optional().describe("走査する商品の最大件数（件、既定200件）。商品数が多いショップでは増やしてください。"),
       ...notifyArgs,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true }, // #372
-  }, async (args) => {
+  }, async (args, extra) => {
     try {
       const maxItems = args.max_items ?? 200;
       const items = await fetchItems(pinnedClient(), maxItems);
       const truncated = items.length >= maxItems; // #287 打ち切りを通知文にも明示
       const low = findLowStock(items, args.threshold ?? 5);
-      const text = (low.length ? `在庫アラート: ${low.length}件\n` + low.map((e)=>`- ${e.item_name} 在庫${e.stock}`).join("\n") : "在庫アラート: 対象なし") + (truncated ? `\n※商品${maxItems}件まで走査（途中集計の可能性あり）` : "");
+      const text = `[${pinnedProfile()}] ` + (low.length ? `在庫アラート: ${low.length}件\n` + low.map((e)=>`- ${e.item_name} 在庫${e.stock}`).join("\n") : "在庫アラート: 対象なし") + (truncated ? `\n※商品${maxItems}件まで走査（途中集計の可能性あり）` : "");
       if (shouldSendNotify(args)) { const pe = profileGateError((args as any).confirm_profile); if (pe) return err(new Error(pe)); if (mockMode) return err(new Error("モックモードでは実Webhookへ送信しません。")); } // #384
       if (!shouldSendNotify(args)) return ok({ dry_run: true, count: low.length, scanned_items: items.length, items_truncated_possible: truncated, text, note: notifyDryRunNote });
-      const sent = await sendWebhook(text);
+      const sendText = maskPii ? scrubPiiText(text) : text; assertNotifySendable(sendText, extra?.signal); // #661/#662
+      const sent = await sendWebhook(sendText, fetch, 10_000, undefined, extra?.signal); // #467/#661
       return ok({ notified: true, count: low.length, scanned_items: items.length, items_truncated_possible: truncated, webhook: sent });
     } catch (e) { return err(e); }
   });
@@ -639,7 +905,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
         price: z.number().int().min(0).max(100_000_000).describe("価格（円、0以上）。"),
         stock: z.number().int().min(0).max(1_000_000).optional().describe("在庫数（個、既定0）。"),
         detail: z.string().max(100_000).optional().describe("商品説明文。省略時は未設定。"),
-        identifier: z.string().max(255).optional().describe("商品コード。省略時は未設定。"),
+        identifier: z.string().max(50).regex(/^[a-zA-Z0-9_-]+$/).optional().describe("商品コード。省略時は未設定。"),
         confirm: z.boolean().optional().describe("trueのときだけ実際に作成します。省略時はプレビューだけ返します。"), ...confirmProfileArg,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
@@ -677,7 +943,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     title: "未発送アラートをSlack/Discordへ通知",
     description:
       "未発送注文を古い順に抽出し、SlackまたはDiscordのWebhookへ通知します。注文者情報は含めません（注文キー・経過日数・金額のみ）。" +
-      "環境変数BASE_MCP_WEBHOOK_URLが必要です。dry_run既定trueで、送信にはconfirm=trueとdry_run=falseの両方が必要です。必要なスコープ: orders.read。",
+      "dry_run既定trueで、dry_run（プレビュー）ではWebhook URLは不要です。実送信時（confirm=trueかつdry_run=false）のみ環境変数BASE_MCP_WEBHOOK_URLが必須です。必要なスコープ: orders.read。",
     inputSchema: {
       min_age_days: z.number().int().min(0).max(365).optional().describe("この日数以上滞留した未発送だけ通知（日、既定0日=全件）。"),
       ordered_from_date: dateString().optional().describe("検索開始日（YYYY-MM-DD、JST）。省略時は終了日の3ヶ月前。"),
@@ -685,16 +951,17 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
       ...notifyArgs,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true }, // #372
-  }, async (args) => {
+  }, async (args, extra) => {
     try {
       const { orders, truncated } = await fetchOrders(pinnedClient(), args.ordered_from_date, args.ordered_to_date);
-      const list = findUndispatched(orders).filter((e) => e.age_days >= (args.min_age_days ?? 0));
-      const text = (list.length
-        ? `未発送アラート: ${list.length}件\n` + list.slice(0, 20).map((e) => `- ${e.unique_key} ${e.age_days}日経過 ${e.total.toLocaleString("ja-JP")}円`).join("\n")
+      const list = findUndispatched(orders).filter((e) => (e.age_days ?? ((args.min_age_days ?? 0)===0?0:-1)) >= (args.min_age_days ?? 0)); // #613 日時不明は全件通知時のみ含める
+      const text = `[${pinnedProfile()}] ` + (list.length
+        ? `未発送アラート: ${list.length}件\n` + list.slice(0, 20).map((e) => `- ${maskPii?"(注文キー伏せ)":e.unique_key} ${e.age_days===null?"経過日数不明":`${e.age_days}日経過`} ${e.total===null?"金額不明":`${e.total.toLocaleString("ja-JP")}円`}`).join("\n") // #599/#613
         : "未発送アラート: 対象なし") + (truncated ? "\n※取得上限のため途中集計です" : "");
       if (!shouldSendNotify(args)) return ok({ dry_run: true, count: list.length, truncated, undispatched: list, text, note: notifyDryRunNote });
       { const pe = profileGateError((args as any).confirm_profile); if (pe) return err(new Error(pe)); if (mockMode) return err(new Error("モックモードでは実Webhookへ送信しません。")); } // #384
-      const sent = await sendWebhook(text);
+      const sendText = maskPii ? scrubPiiText(text) : text; assertNotifySendable(sendText, extra?.signal); // #661/#662
+      const sent = await sendWebhook(sendText, fetch, 10_000, undefined, extra?.signal); // #566/#661
       return ok({ notified: true, count: list.length, truncated, webhook: sent });
     } catch (e) { return err(e); }
   });
@@ -703,23 +970,24 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     title: "売上レポートをSlack/Discordへ通知",
     description:
       "指定期間（既定は直近7日相当の検索範囲）の売上集計をSlackまたはDiscordのWebhookへ通知します。注文者情報は含めません。" +
-      "環境変数BASE_MCP_WEBHOOK_URLが必要です。dry_run既定trueで、送信にはconfirm=trueとdry_run=falseの両方が必要です。必要なスコープ: orders.read。",
+      "dry_run既定trueで、dry_run（プレビュー）ではWebhook URLは不要です。実送信時（confirm=trueかつdry_run=false）のみ環境変数BASE_MCP_WEBHOOK_URLが必須です。必要なスコープ: orders.read。",
     inputSchema: {
       ordered_from_date: dateString().optional().describe("集計開始日（YYYY-MM-DD、JST）。省略時は終了日の6日前（直近7日）。"),
       ordered_to_date: dateString().optional().describe("集計終了日（YYYY-MM-DD、JST）。省略時は当日。"),
       ...notifyArgs,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true }, // #372
-  }, async (args) => {
+  }, async (args, extra) => {
     try {
-      const to=args.ordered_to_date??new Date(Date.now()+9*3600e3).toISOString().slice(0,10); const from=args.ordered_from_date??new Date(Date.parse(to)-6*86400e3).toISOString().slice(0,10); const { orders, truncated } = await fetchOrders(pinnedClient(), from, to); // #345
+      const to=args.ordered_to_date??new Date(Date.now()+9*3600e3).toISOString().slice(0,10); const from=args.ordered_from_date??addDaysToDateString(to,-6); const { orders, truncated } = await fetchOrders(pinnedClient(), from, to); // #345
       const s = summarizeSales(orders);
       const text =
-        `売上レポート（${from}〜${to}）: ${s.total_sales.toLocaleString("ja-JP")}円 / ${s.order_count}件（平均${s.average_order_value.toLocaleString("ja-JP")}円）` +
-        `\n未発送: ${s.undispatched_count}件` + (truncated ? "\n※取得上限のため途中集計です" : "");
+        `[${pinnedProfile()}] 売上レポート（${from}〜${to}）: ${s.total_sales.toLocaleString("ja-JP")}円 / ${s.order_count}件（平均${s.average_order_value.toLocaleString("ja-JP")}円）` +
+        `\n未発送: ${s.undispatched_count}件` + (s.total_missing_orders ? `\n※合計金額が欠落した注文${s.total_missing_orders}件は売上・平均に含めていません` : "") + (truncated ? "\n※取得上限のため途中集計です" : ""); // #599
       if (!shouldSendNotify(args)) return ok({ dry_run: true, summary: s, truncated, text, note: notifyDryRunNote });
       { const pe = profileGateError((args as any).confirm_profile); if (pe) return err(new Error(pe)); if (mockMode) return err(new Error("モックモードでは実Webhookへ送信しません。")); } // #384
-      const sent = await sendWebhook(text);
+      const sendText = maskPii ? scrubPiiText(text) : text; assertNotifySendable(sendText, extra?.signal); // #661/#662
+      const sent = await sendWebhook(sendText, fetch, 10_000, undefined, extra?.signal); // #566/#661
       return ok({ notified: true, summary: s, truncated, webhook: sent });
     } catch (e) { return err(e); }
   });
@@ -741,20 +1009,28 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     },
     async (args) => {
       try {
-        // プロファイル定義（#50）と整合: BASE_MCP_PROFILES 優先、無ければ既存 BASE_MCP_SHOPS。
-        const defined = parseShopProfiles(process.env);
+        // #583 allShopProfiles を正とする。main=BASE_ACCESS_TOKEN のとき暗黙defaultを
+        // 足すと同一ショップを二重計上し、切替後に pinnedClient を "default" と
+        // 誤ラベルするため、暗黙defaultは allShopProfiles が含む場合だけ数える。
+        // 初期プロファイルは initialClient（トークンファイル解決済み）を使い、
+        // それ以外は各envのトークンで作る。同一トークン値の重複（#585）は
+        // 二重計上を避けて後続を除外し、除外した名前を開示する。
         const shops: Array<{ alias: string; client: BaseClient }> = [];
-        if (defined.length === 0) {
-          shops.push({ alias: "default", client: pinnedClient() });
-        } else {
-          for (const profile of defined) {
-            const token = process.env[profile.tokenEnv]?.trim(); // #352 空白は未設定
-            if (!token) return err(new Error(`店舗「${profile.name}」のトークンが未設定です。環境変数 ${profile.tokenEnv} を設定してください。`));
-            shops.push({ alias: profile.name, client: clientFactory(token) });
-          }
+        const duplicateSkipped: string[] = [];
+        const seenTokenValues = new Set<string>();
+        for (const profile of allShopProfiles(process.env)) {
+          const token = process.env[profile.tokenEnv]?.trim(); // #352 空白は未設定
+          // #666 初期クライアント解決済みトークン（ファイル経由含む）と同値の他店舗は二重計上しない
+          if (profile.name !== initialProfileName && token && initialClient.matchesToken(token)) { duplicateSkipped.push(profile.name); continue; }
+          if (token && seenTokenValues.has(token)) { duplicateSkipped.push(profile.name); continue; }
+          if (token) seenTokenValues.add(token);
+          if (profile.name === initialProfileName) { shops.push({ alias: profile.name, client: initialClient }); continue; }
+          if (!token) return err(new Error(`店舗「${profile.name}」のトークンが未設定です。環境変数 ${profile.tokenEnv} を設定してください。`));
+          shops.push({ alias: profile.name, client: clientFactory(token) });
         }
         const results = [];
         let totalSales = 0;
+        let totalMissingOrders = 0;
         let totalOrders = 0;
         let totalUndispatched = 0;
         for (const shop of shops) {
@@ -764,6 +1040,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
             const items = await fetchItems(shop.client, 200);
             const s = summarizeSales(orders);
             totalSales += s.total_sales;
+            totalMissingOrders += s.total_missing_orders;
             totalOrders += s.order_count;
             totalUndispatched += s.undispatched_count;
             results.push({
@@ -780,8 +1057,9 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
         const succeeded = results.filter((r:any)=>!("error" in r)).length; // #365
         return ok({
           active_profile: pinnedProfile(),
-          shop_count: shops.length, succeeded_shop_count: succeeded, totals_partial: succeeded<shops.length,
-          totals: { total_sales: totalSales, order_count: totalOrders, undispatched_count: totalUndispatched },
+          shop_count: shops.length, succeeded_shop_count: succeeded, totals_partial: succeeded<shops.length || results.some((r:any)=>r.orders_truncated||r.items_truncated_possible), // #403 打ち切りも部分集計
+          totals: { total_sales: totalSales, total_missing_orders: totalMissingOrders, order_count: totalOrders, undispatched_count: totalUndispatched },
+          ...(duplicateSkipped.length ? { duplicate_token_profiles_skipped: duplicateSkipped, warning: `同一トークン値のプロファイル（${duplicateSkipped.join(", ")}）は同一ショップの二重計上を避けるため集計から除外しました。` } : {}), // #585
           shops: results,
         });
       } catch (e) { return err(e); }
@@ -815,7 +1093,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
           const item = await pinnedClient().get<{ name: string; detail?: string | null; images?: unknown[]; price?: number }>(`/api/items/${args.item_id}`);
           name = name ?? item.name;
           currentDetail = item.detail;
-          imageCount = item.images?.length ?? 0;
+          imageCount = imageCountOf(item); // #488 img形状統一
           price = price ?? item.price;
         }
         if (!name) return err(new Error("name か item_id のどちらかが必要です。"));
@@ -830,7 +1108,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
       title: "価格提案",
       description:
         "原価・送料・手数料率・目標利益率から損益分岐と価格候補をローカル計算します。競合価格を渡すと中央値などの参考統計も返します。" +
-        "手数料率は公式情報で確認した値を fee_rate_percent に入れてください。",
+        "手数料率は公式情報で確認した値を fee_rate_percent に入れてください。必要なスコープ: なし（API呼び出しなし）。",
       inputSchema: {
         cost: z.number().int().min(0).describe("原価（円、1個あたり）。"),
         shipping_cost: z.number().int().min(0).optional().describe("送料負担（円、既定0）。"),
@@ -923,15 +1201,24 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     description: "商品本体または種類の在庫数を絶対値で設定します。環境変数BASE_MCP_ENABLE_WRITE=1とconfirm=trueの二段階が必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
     inputSchema: {
       item_id: z.number().int().min(1).describe("対象商品のID（list_items等で確認）。"), count: z.number().int().min(0).max(100000).describe("設定する在庫数（個、絶対値。0で在庫切れ）。"),
-      variation_id: z.number().int().min(0).optional().describe("種類（バリエーション）のID。種類を持つ商品では必須、種類なし商品では省略。"),
+      variation_id: z.number().int().min(1).optional().describe("種類（バリエーション）のID。種類を持つ商品では必須、種類なし商品では省略。"),
       confirm: z.boolean().optional().describe("trueのときだけ実際に実行します。省略・false（既定）はプレビュー（dry-run）のみ。"), ...confirmProfileArg,
     }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, async (args) => {
     try {
       const payload = { count: args.count, ...(args.variation_id !== undefined ? { variation_id: args.variation_id } : {}) };
-      if (!args.confirm) return ok({ dry_run: true, item_id: args.item_id, payload, ...(await trySnapshot(async () => stockSnapshot(await fetchItemRec(args.item_id), args.item_id, args.variation_id))), note: "プレビューです。実行するにはconfirm=trueを指定してください。" });
+      if (!args.confirm) {
+        let snapPart: Record<string, unknown>;
+        try { const item = await fetchItemRec(args.item_id, true); attachPreviewState(stockStateKey(item, args.item_id, args.variation_id)); // #589
+          snapPart = { snapshot: stockSnapshot(item, args.item_id, args.variation_id), current_stock: currentStock(item as any, args.variation_id) };
+        } catch (e) { snapPart = { snapshot_error: `書き込み前スナップショットを取得できませんでした: ${e instanceof Error ? e.message : String(e)}` }; }
+        return ok({ dry_run: true, item_id: args.item_id, payload, ...snapPart, preview_expires_at: previewExpiresAtIso(), note: "プレビューです。実行するにはconfirm=trueを指定してください。プレビュー後に在庫が変化した場合・有効期限（10分）を過ぎた場合は再プレビューが必要です。" });
+      }
       const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
-      const snapshot = stockSnapshot(await fetchItemRec(args.item_id, true), args.item_id, args.variation_id); // #353
+      const freshItem = await fetchItemRec(args.item_id, true);
+      const bound = boundPreviewState(); // #589 状態変化検知
+      if (bound !== undefined && bound !== stockStateKey(freshItem, args.item_id, args.variation_id)) return previewStateChangedError();
+      const snapshot = stockSnapshot(freshItem, args.item_id, args.variation_id); // #353
       return ok({ dry_run: false, result: await pinnedClient().put(`/api/items/${args.item_id}/stock`, payload), ...withUndo(snapshot) });
     } catch (e) { return err(e); }
   });
@@ -952,9 +1239,11 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     try {
       const { item_id, confirm, confirm_profile, ...payload } = args;
       if (Object.keys(payload).length === 0) return err(new Error("変更する項目を1つ以上指定してください。"));
-      if (!confirm) return ok({ dry_run: true, item_id, payload, ...(await trySnapshot(async () => itemUpdateSnapshot(await fetchItemRec(item_id), item_id, payload))), warning: payload.price !== undefined ? "価格変更でセール割引が解除されます。" : null });
+      if (!confirm) return ok({ dry_run: true, item_id, payload, ...(await trySnapshot(async () => { const item = await fetchItemRec(item_id, true); attachPreviewState(itemStateKey(item)); return itemUpdateSnapshot(item, item_id, payload); })), preview_expires_at: previewExpiresAtIso(), warning: payload.price !== undefined ? "価格変更でセール割引が解除されます。" : null }); // #660
       const gate = writeGate(confirm, confirm_profile); if (gate) return gate;
-      const snapshot = itemUpdateSnapshot(await fetchItemRec(item_id, true), item_id, payload); // #353
+      const freshItem = await fetchItemRec(item_id, true);
+      const boundItem = boundPreviewState(); if (boundItem !== undefined && boundItem !== itemStateKey(freshItem)) return previewStateChangedError(); // #660
+      const snapshot = itemUpdateSnapshot(freshItem, item_id, payload); // #353
       return ok({ dry_run: false, result: await pinnedClient().post(`/api/items/${item_id}`, payload), ...withUndo(snapshot) });
     } catch (e) { return err(e); }
   });
@@ -987,19 +1276,22 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, async (args) => {
     try {
+      let memoState = "";
       const memoSnapshot = async () => {
-        const order = unwrapRec(await pinnedClient().get(`/api/orders/${encodeURIComponent(args.unique_key)}`), "order");
+        const order = unwrapRec(await pinnedClient().get(`/api/orders/${encodeURIComponent(args.unique_key)}`, {}, { noCache: true }), "order");
+        memoState = orderStateKey(order); // #660
         const memo = order.shop_memo;
         const beforeText = typeof memo === "string" ? memo
           : memo !== null && typeof memo === "object" && typeof (memo as Rec).text === "string" ? (memo as Rec).text as string
           : typeof order.memo === "string" ? order.memo : null;
         return shopMemoSnapshot(args.unique_key, beforeText);
       };
-      if (!args.confirm) return ok({ dry_run: true, unique_key: args.unique_key, text_length: args.text.length, ...(await trySnapshot(memoSnapshot)) });
+      if (!args.confirm) { const snap = await trySnapshot(memoSnapshot); if ("snapshot" in snap) attachPreviewState(memoState); return ok({ dry_run: true, unique_key: args.unique_key, text_length: args.text.length, ...snap, preview_expires_at: previewExpiresAtIso() }); } // #660
       const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
       const snapshot = await memoSnapshot();
+      const boundMemo = boundPreviewState(); if (boundMemo !== undefined && boundMemo !== memoState) return previewStateChangedError(); // #660
       const result = await pinnedClient().put(`/api/orders/${encodeURIComponent(args.unique_key)}/shop_memo`, { text: args.text });
-      return ok({ dry_run: false, result: result ?? { updated: true }, ...withUndo(snapshot) });
+      return ok({ dry_run: false, result: { updated: true, text_length: args.text.length }, ...withUndo(snapshot) }); // #527 本文を返さない
     } catch (e) { return err(e); }
   });
 
@@ -1017,9 +1309,9 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   }, async (args) => {
     try {
       const { orders, truncated } = await fetchOrders(pinnedClient(), args.ordered_from_date, args.ordered_to_date, args.max_pages ?? 5);
-      const details = await fetchOrderDetails(orders, args.max_order_details ?? 50);
+      const det = await fetchOrderDetails(orders, args.max_order_details ?? 50); const details=det.details;
       const items = await fetchItems(pinnedClient(), args.max_items ?? 200);
-      return ok({ ...analyzeBestSellers(details, items), fetched_orders: orders.length, truncated, details_eligible: orders.filter((o)=>o.status!=="cancelled").length, details_fetched: details.length, details_truncated: orders.filter((o)=>o.status!=="cancelled").length > (args.max_order_details ?? 50), items_scanned: items.length, items_truncated_possible: items.length >= (args.max_items ?? 200) });
+      return ok({ ...analyzeBestSellers(details, items, det.sampled, det.estimate_scale), fetched_orders: orders.length, truncated, details_eligible: orders.filter((o)=>!isCancelled(o)).length, details_fetched: details.length, details_failed: det.failed, details_truncated: det.eligible > (args.max_order_details ?? 50), details_sampled: det.sampled, details_estimate_scale: det.estimate_scale, details_represented: det.represented, details_missing_unique_key_orders: det.missing_unique_key_orders, items_scanned: items.length, items_truncated_possible: items.length >= (args.max_items ?? 200) });
     } catch (e) { return err(e); }
   });
 
@@ -1031,12 +1323,12 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   }, async (args) => {
     try {
       const items = await fetchItems(pinnedClient(), args.max_items ?? 200);
-      let details: OrderDetailLike[] = []; let ordersTruncated = false;
+      let details: OrderDetailLike[] = []; let ordersTruncated = false; let detailsFailed=0; let detailsEligible=0; let detailsSampled=false; let detailsScale=1; let detailsRepresented=0; let detailsMissingKey=0;
       if ((args.max_order_details ?? 0) > 0) {
         const r = await fetchOrders(pinnedClient(), args.ordered_from_date, args.ordered_to_date, args.max_pages ?? 5); ordersTruncated = r.truncated;
-        details = await fetchOrderDetails(r.orders, args.max_order_details!);
+        const det = await fetchOrderDetails(r.orders, args.max_order_details!); details=det.details; detailsFailed=det.failed; detailsEligible=det.eligible; detailsSampled=det.sampled; detailsScale=det.estimate_scale; detailsRepresented=det.represented; detailsMissingKey=det.missing_unique_key_orders;
       }
-      return ok({ ...(analyzeCategories(items as never, details) as Record<string, unknown>), items_scanned: items.length, items_truncated_possible: items.length >= (args.max_items ?? 200), orders_truncated: ordersTruncated, details_fetched: details.length, details_truncated: (args.max_order_details ?? 0) > 0 && details.length >= (args.max_order_details ?? 0) });
+      return ok({ ...(analyzeCategories(items as never, details, detailsScale) as Record<string, unknown>), items_scanned: items.length, items_truncated_possible: items.length >= (args.max_items ?? 200), orders_truncated: ordersTruncated, details_fetched: details.length, details_failed: detailsFailed, details_truncated: detailsEligible > (args.max_order_details ?? 0), details_sampled: detailsSampled, details_estimate_scale: detailsScale, details_represented: detailsRepresented, details_missing_unique_key_orders: detailsMissingKey });
     } catch (e) { return err(e); }
   });
 
@@ -1057,8 +1349,9 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     inputSchema: periodSchema, annotations: readOnly,
   }, async (args) => {
     try {
-      const { orders, truncated } = await fetchOrders(pinnedClient(), args.ordered_from_date, args.ordered_to_date, args.max_pages ?? 5);
-      return ok({ ...analyzeSeasonality(orders), truncated });
+      const period=resolveSeasonalPeriod({ from: args.ordered_from_date, to: args.ordered_to_date }); // #479 省略時直近3ヶ月〜当日・片側補完
+      const { orders, truncated } = await fetchOrders(pinnedClient(), period.from, period.to, args.max_pages ?? 5);
+      return ok({ ...analyzeSeasonality(orders, period), truncated });
     } catch (e) { return err(e); }
   });
 
@@ -1070,13 +1363,13 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   }, async (args) => {
     try {
       const { orders, truncated } = await fetchOrders(pinnedClient(), args.ordered_from_date, args.ordered_to_date, args.max_pages ?? 5);
-      return ok({ format: args.format ?? "markdown", truncated, report: buildSalesReport(orders as OrderDetailLike[], args.format ?? "markdown") });
+      return ok({ format: args.format ?? "markdown", truncated, report: buildSalesReport(orders as OrderDetailLike[], args.format ?? "markdown", { from: args.ordered_from_date, to: args.ordered_to_date }) });
     } catch (e) { return err(e); }
   });
 
   server.registerTool("competitor_price_check", {
     title: "競合価格ポジション確認",
-    description: "自商品価格と、利用者が調べた競合価格一覧を比較し、中央値との差と位置づけを返します。競合サイトの自動取得はしません。",
+    description: "自商品価格と、利用者が調べた競合価格一覧を比較し、中央値との差と位置づけを返します。競合サイトの自動取得はしません。必要なスコープ: item_id指定時のみ items.read（own_price指定時はなし）。",
     inputSchema: {
       item_id: z.number().int().min(0).optional().describe("自店商品のID。own_price省略時にこの商品の価格を使います。"),
       own_price: z.number().int().min(1).optional().describe("自店価格（円）。item_id指定時は省略可。"),
@@ -1136,15 +1429,19 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   }, async (args) => { try {
     const { item_id, variation_id, confirm, confirm_profile, ...payload } = args;
     if (Object.keys(payload).length === 0) return err(new Error("変更する項目を1つ以上指定してください。"));
-    const varSnapshot = async () => {
-      const data = await pinnedClient().get(`/api/items/${item_id}/variations`) as { variations?: Rec[] } | Rec[];
-      const variation = (Array.isArray(data) ? data : data.variations ?? []).find((v) => Number(v.id) === variation_id);
+    let varState = "";
+    const varSnapshot = async (fresh=false) => {
+      const data = await pinnedClient().get(`/api/items/${item_id}/variations`, {}, { noCache: fresh }) as { variations?: Rec[] } | Rec[]; // #500 実行時は最新で照合
+      const list = Array.isArray(data) ? data : data.variations ?? [];
+      const variation = list.find((v) => Number(v.id) === variation_id);
       if (!variation) throw new Error(`種類が見つかりません: item_id=${item_id}, variation_id=${variation_id}`);
+      varState = JSON.stringify(list.map((v) => variationStateKey(v))); // #660 全種類の指紋
       return variationSnapshot(variation, item_id, variation_id, payload);
     };
-    if (!confirm) return ok({ dry_run: true, item_id, variation_id, payload, ...(await trySnapshot(varSnapshot)) });
+    if (!confirm) { const snap = await trySnapshot(() => varSnapshot(true)); if ("snapshot" in snap) attachPreviewState(varState); return ok({ dry_run: true, item_id, variation_id, payload, ...snap, preview_expires_at: previewExpiresAtIso() }); } // #660
     const gate = writeGate(confirm, confirm_profile); if (gate) return gate;
-    const snapshot = await varSnapshot();
+    const snapshot = await varSnapshot(true); // #500
+    const boundVar = boundPreviewState(); if (boundVar !== undefined && boundVar !== varState) return previewStateChangedError(); // #660
     return ok({ dry_run: false, result: await pinnedClient().post(`/api/items/${item_id}/variations/${variation_id}`, payload), ...withUndo(snapshot) });
   } catch (e) { return err(e); } });
 
@@ -1227,10 +1524,12 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     inputSchema: { category_id: z.number().int().min(1).describe("対象カテゴリのID（list_categories等で確認）。"), name: z.string().min(1).max(30).describe("新しいカテゴリ名（最大30文字）。"), confirm: z.boolean().optional().describe("trueのときだけ実際に実行します。省略・false（既定）はプレビュー（dry-run）のみ。"), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
-    const catSnap = async () => categorySnapshot(unwrapRec(await pinnedClient().get(`/api/item_categories/${args.category_id}`, {}, { noCache: true }), "category"), args.category_id);
-    if (!args.confirm) return ok({ dry_run: true, category_id: args.category_id, payload: { name: args.name }, ...(await trySnapshot(catSnap)) });
+    let catState = "";
+    const catSnap = async () => { const cat = unwrapRec(await pinnedClient().get(`/api/item_categories/${args.category_id}`, {}, { noCache: true }), "category"); catState = categoryStateKey(cat); return categorySnapshot(cat, args.category_id); }; // #660
+    if (!args.confirm) { const snap = await trySnapshot(catSnap); if ("snapshot" in snap) attachPreviewState(catState); return ok({ dry_run: true, category_id: args.category_id, payload: { name: args.name }, ...snap, preview_expires_at: previewExpiresAtIso() }); }
     const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
     const snapshot = await catSnap();
+    const boundCat = boundPreviewState(); if (boundCat !== undefined && boundCat !== catState) return previewStateChangedError(); // #660
     const result = await pinnedClient().post(`/api/item_categories/${args.category_id}`, { name: args.name });
     return ok({ dry_run: false, result: result ?? { updated: true }, ...withUndo(snapshot) });
   } catch (e) { return err(e); } });
@@ -1241,14 +1540,14 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     inputSchema: { category_id: z.number().int().min(1).describe("対象カテゴリのID（list_categories等で確認）。"), item_id: z.number().int().min(1).describe("対象商品のID（list_items等で確認）。"), confirm: z.boolean().optional().describe("trueのときだけ実際に実行します。省略・false（既定）はプレビュー（dry-run）のみ。"), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
-    const memberSnap = async () => {
-      const item = await fetchItemRec(args.item_id);
+    const memberSnap = async (fresh=false) => {
+      const item = await fetchItemRec(args.item_id, fresh); // #500 実行時は最新で照合
       const cats = (Array.isArray(item.categories) ? item.categories : []) as Rec[];
       return categoryMembershipSnapshot(args.category_id, args.item_id, cats.some((c) => Number(c.id) === args.category_id));
     };
     if (!args.confirm) return ok({ dry_run: true, category_id: args.category_id, item_id: args.item_id, ...(await trySnapshot(memberSnap)) });
     const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
-    const snapshot = await memberSnap();
+    const snapshot = await memberSnap(true); // #500
     const result = await pinnedClient().put(`/api/item_categories/${args.category_id}/items/${args.item_id}`);
     return ok({ dry_run: false, result: result ?? { added: true }, ...withUndo(snapshot) });
   } catch (e) { return err(e); } });
@@ -1257,7 +1556,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     title: "商品の並び順変更（要有効化）",
     description: "商品を一覧の先頭/末尾、または基準商品の直前/直後へ移動します。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
     inputSchema: { item_id: z.number().int().min(1).describe("対象商品のID（list_items等で確認）。"), move_to: z.enum(["first", "last", "before", "after"]).describe("移動先。first=先頭、last=末尾、before=基準商品の直前、after=基準商品の直後。"),
-      neighbor_item_id: z.number().int().min(0).max(2147483647).optional().describe("before/after時の基準商品ID（その商品の直前・直後へ移動）。first/lastでは省略。"), confirm: z.boolean().optional().describe("trueのときだけ実際に実行します。省略・false（既定）はプレビュー（dry-run）のみ。"), ...confirmProfileArg },
+      neighbor_item_id: z.number().int().min(1).max(2147483647).optional().describe("before/after時の基準商品ID（その商品の直前・直後へ移動）。first/lastでは省略。"), confirm: z.boolean().optional().describe("trueのときだけ実際に実行します。省略・false（既定）はプレビュー（dry-run）のみ。"), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
     const relative = args.move_to === "before" || args.move_to === "after";
@@ -1276,7 +1575,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     title: "カテゴリの並び順変更（要有効化）",
     description: "カテゴリを同じ階層の先頭/末尾、または基準カテゴリの直前/直後へ移動します。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / item_categories.write。",
     inputSchema: { category_id: z.number().int().min(1).describe("対象カテゴリのID（list_categories等で確認）。"), move_to: z.enum(["first", "last", "before", "after"]).describe("移動先。first=同じ階層の先頭、last=末尾、before=基準カテゴリの直前、after=基準カテゴリの直後。"),
-      neighbor_category_id: z.number().int().min(0).max(2147483647).optional().describe("before/after時の基準カテゴリID（そのカテゴリの直前・直後へ移動）。first/lastでは省略。"), confirm: z.boolean().optional().describe("trueのときだけ実際に実行します。省略・false（既定）はプレビュー（dry-run）のみ。"), ...confirmProfileArg },
+      neighbor_category_id: z.number().int().min(1).max(2147483647).optional().describe("before/after時の基準カテゴリID（そのカテゴリの直前・直後へ移動）。first/lastでは省略。"), confirm: z.boolean().optional().describe("trueのときだけ実際に実行します。省略・false（既定）はプレビュー（dry-run）のみ。"), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
     const relative = args.move_to === "before" || args.move_to === "after";
@@ -1296,18 +1595,42 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     description: "複数商品・種類の在庫をまとめて絶対値設定します（最大50件、1件ずつ順に実行し成否を個別に返します）。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.update。",
     inputSchema: { entries: z.array(z.object({
         item_id: z.number().int().min(1).describe("在庫を設定する商品のID。"), count: z.number().int().min(0).max(100000).describe("設定する在庫数（個、絶対値。0で在庫切れ）。"),
-        variation_id: z.number().int().min(0).optional().describe("種類（バリエーション）のID。種類を持つ商品では必須、種類なし商品では省略。") })).min(1).max(50).describe("在庫を設定する商品・種類の一覧（1〜50件）。各要素にitem_idとcountを指定します。"),
+        variation_id: z.number().int().min(1).optional().describe("種類（バリエーション）のID。種類を持つ商品では必須、種類なし商品では省略。") })).min(1).max(50).describe("在庫を設定する商品・種類の一覧（1〜50件）。各要素にitem_idとcountを指定します。"),
       confirm: z.boolean().optional().describe("trueのときだけ実際に実行します。省略・false（既定）はプレビュー（dry-run）のみ。"), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
-    if (!args.confirm) return ok({ dry_run: true, count: args.entries.length, entries: args.entries });
+    const dupKeys=args.entries.map((e:any)=>`${e.item_id}:${e.variation_id??""}`); if(new Set(dupKeys).size!==dupKeys.length) return err(new Error("entriesに同一商品・種類の重複があります。1対象1件にまとめてください。")); // #573
+    // #589 プレビュー/confirmとも全件の現在在庫を先に取得する（confirm時は
+    // 状態変化があれば1件も書く前に中止する。取得失敗件は従来どおり個別失敗）。
+    const fetchStates = async () => {
+      const itemCache = new Map<number, Rec>(); const states: Array<{ item_id:number; variation_id?:number; stock:number|null; state?:string; error?:string }> = [];
+      for (const e of args.entries) {
+        try {
+          let item = itemCache.get(e.item_id);
+          if (!item) { item = await fetchItemRec(e.item_id, true); itemCache.set(e.item_id, item); }
+          states.push({ item_id: e.item_id, ...(e.variation_id!==undefined?{variation_id:e.variation_id}:{}), stock: currentStock(item as any, e.variation_id), state: stockStateKey(item, e.item_id, e.variation_id) });
+        } catch (ex) { states.push({ item_id: e.item_id, ...(e.variation_id!==undefined?{variation_id:e.variation_id}:{}), stock: null, error: ex instanceof Error ? ex.message : String(ex) }); }
+      }
+      return { itemCache, states };
+    };
+    if (!args.confirm) {
+      const { states } = await fetchStates();
+      attachPreviewState(JSON.stringify(states.map((x)=>x.state ?? `error:${x.item_id}:${x.variation_id??""}`))); // #589
+      return ok({ dry_run: true, count: args.entries.length, entries: args.entries,
+        current_stocks: states.map(({state:_s, ...rest})=>rest), preview_expires_at: previewExpiresAtIso(),
+        note: "プレビューです。実行するにはconfirm=trueを指定してください。プレビュー後に在庫が変化した場合・有効期限（10分）を過ぎた場合は再プレビューが必要です。" });
+    }
     const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
+    const { itemCache, states } = await fetchStates();
+    const bound = boundPreviewState(); // #589
+    if (bound !== undefined && bound !== JSON.stringify(states.map((x)=>x.state ?? `error:${x.item_id}:${x.variation_id??""}`))) return previewStateChangedError();
     const results = [];
-    for (const e of args.entries) {
+    for (let i = 0; i < args.entries.length; i++) {
+      const e = args.entries[i];
       try {
+        if (states[i].error) throw new Error(states[i].error);
         const payload = { count: e.count, ...(e.variation_id !== undefined ? { variation_id: e.variation_id } : {}) };
-        // スナップショット取得に失敗した件は書き込まず失敗として報告する。
-        const snapshot = stockSnapshot(await fetchItemRec(e.item_id, true), e.item_id, e.variation_id); // #353
+        const snapshot = stockSnapshot(itemCache.get(e.item_id)!, e.item_id, e.variation_id); // #353
         results.push({ ...e, ok: true, result: await pinnedClient().put(`/api/items/${e.item_id}/stock`, payload), snapshot, undo_instructions: snapshot.undo_instructions });
       } catch (ex) { results.push({ ...e, ok: false, error: ex instanceof Error ? ex.message : String(ex) }); }
     }
@@ -1320,13 +1643,14 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     inputSchema: { items: z.array(z.object({
         name: z.string().min(1).max(255).describe("商品名（最大255文字）。"), price: z.number().int().min(0).max(100000000).describe("価格（円、0以上）。"),
         stock: z.number().int().min(0).max(1000000).optional().describe("在庫数（個、既定0）。"),
-        detail: z.string().max(100000).optional().describe("商品説明文。省略時は未設定。"), identifier: z.string().max(255).optional().describe("商品コード。省略時は未設定。") })).min(1).max(20).describe("作成する商品下書きの一覧（1〜20件、全て非公開で作成）。"),
+        detail: z.string().max(100000).optional().describe("商品説明文。省略時は未設定。"), identifier: z.string().max(50).regex(/^[a-zA-Z0-9_-]+$/).optional().describe("商品コード。省略時は未設定。") })).min(1).max(20).describe("作成する商品下書きの一覧（1〜20件、全て非公開で作成）。"),
       confirm: z.boolean().optional().describe("trueのときだけ実際に実行します。省略・false（既定）はプレビュー（dry-run）のみ。"), ...confirmProfileArg },
     annotations: writeAnn,
   }, async (args) => { try {
     const payloads = args.items.map((i) => ({ name: i.name, price: i.price, stock: i.stock ?? 0,
       ...(i.detail !== undefined ? { detail: i.detail } : {}),
       ...(i.identifier !== undefined ? { identifier: i.identifier } : {}), visible: false }));
+    const idents=payloads.map((x:any)=>x.identifier).filter(Boolean); if(new Set(idents).size!==idents.length) return err(new Error("itemsに同一identifier（商品コード）の重複があります。")); // #573
     if (!args.confirm) return ok({ dry_run: true, count: payloads.length, payloads, note: "全て非公開で作成されます。" });
     const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
     const results = [];
@@ -1362,9 +1686,12 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
         const envKey = `BASE_MCP_TOKEN_${alias.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
         return !process.env[envKey]?.trim();
       }).length;
+      let dupGroups: string[][] = []; try { dupGroups = duplicateTokenProfiles(process.env, initialTokenRef); } catch { /* 定義不正は別経路 */ } // #666
+      let initialTokenEnv = "BASE_ACCESS_TOKEN"; try { initialTokenEnv = initialShopProfile(process.env).tokenEnv; } catch { /* 同上 */ }
       const config = {
         tokenPresentInClient: pinnedClient().hasToken(),
-        tokenEnvPresent: Boolean(process.env.BASE_ACCESS_TOKEN?.trim()),
+        tokenEnvPresent: Boolean(process.env[initialTokenEnv]?.trim()) || (initialTokenEnv==="BASE_ACCESS_TOKEN" && Boolean(process.env.BASE_ACCESS_TOKEN_FILE)), // #586 default実体env
+        duplicateTokenProfileGroups: dupGroups, // #585
         writeEnabled: envFlag(process.env.BASE_MCP_ENABLE_WRITE),
         unmaskEnabled: envFlag(process.env.BASE_MCP_UNMASK),
         dangerGroupsEnabled: (Object.keys(DANGER_GROUP_ENV) as DangerGroup[])
@@ -1376,7 +1703,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
       let probe: SetupProbeResult = { checked: false, ok: null, status: null };
       if (args.check_connection !== false && config.tokenPresentInClient) {
         try {
-          await pinnedClient().get("/api/user"); // 本文は破棄する（個人情報を返さない）
+          await pinnedClient().get("/api/user", {}, { noCache: true }); // #575 本文は破棄する（個人情報を返さない）
           probe = { checked: true, ok: true, status: 200 };
         } catch (e) {
           // エラーメッセージ原文は返さず、ステータスだけを分類に使う。
@@ -1451,10 +1778,10 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
       let stock = args.stock;
       let itemHidden: boolean | undefined;
       if (args.item_id !== undefined) {
-        const item = await pinnedClient().get<{ name: string; price?: number; stock?: number; visible?: boolean }>(`/api/items/${args.item_id}`);
+        const item:any = unwrapRec(await pinnedClient().get(`/api/items/${args.item_id}`),"item");
         name = name ?? item.name;
         price = price ?? item.price;
-        stock = stock ?? item.stock;
+        stock = stock ?? effectiveStock(item); // #416 種類合計
         itemHidden = item.visible === false;
       }
       if (!name) return err(new Error("name か item_id のどちらかが必要です。"));
@@ -1586,7 +1913,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
       result = await server.server.elicitInput({
         mode: "form",
         message:
-          `危険操作 ${tool}（対象ID: ${targetId}、プロファイル: ${pinnedProfile()}）を実行します。` +
+          `危険操作 ${tool}（対象ID: ${escapeHiddenChars(JSON.stringify(targetId))}、プロファイル: ${pinnedProfile()}）を実行します。` + // 判定66
           (undoable ? "この操作は後から戻せます。" : "この操作は取り消せません（undo不可）。") +
           "対象IDを再入力して確認してください。",
         requestedSchema: {
@@ -1595,7 +1922,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
             confirm_target_id: {
               type: "string",
               title: "対象IDの再入力",
-              description: `"${targetId}" と正確に入力してください`,
+              description: `${escapeHiddenChars(JSON.stringify(targetId))} と正確に入力してください`, // 判定66
             },
             acknowledged: {
               type: "boolean",
@@ -1620,7 +1947,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     if (content.confirm_target_id !== targetId || content.acknowledged !== true) {
       return (
         `実行しませんでした。Elicitation確認の入力が一致しません。` +
-        `対象ID "${targetId}" の正確な再入力と確認チェックの両方が必要です。`
+        `対象ID ${escapeHiddenChars(JSON.stringify(targetId))} の正確な再入力と確認チェックの両方が必要です。` // 判定66
       );
     }
     return null;
@@ -1635,6 +1962,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     preview: Record<string, unknown>;
     execute: () => Promise<unknown>;
     reverify?: () => Promise<string | null>; // #309 実行直前再照合。理由文で中止
+    stateKey?: string; // #660 プレビュー時点の対象状態指紋（confirm時に比較）
     noBodyNote?: string;
   }) => {
     // 書き込み前スナップショット（#48）: 現在状態（マスキング済み）と undo 可否を常時添える。
@@ -1653,9 +1981,28 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
       snapshot,
       undo_instructions: snapshot.undo_instructions,
     };
+    // #82/#786 呼び出し開始後にプロファイルが切り替わっていたら中止する。
+    // elicitation直後だけでなく、reverify・intent監査のawait後（実行直前）にも再判定する。
+    const profileSwitchBlocked = () =>
+      client !== pinnedClient() || activeProfile !== pinnedProfile()
+        ? ok({
+            dry_run: false, executed: false,
+            blocked_reason:
+              `実行しませんでした。呼び出し開始時（プロファイル: ${pinnedProfile()}）から` +
+              `現在のプロファイル（${activeProfile}）へ切り替わっています。` +
+              "意図したショップか list_shop_profiles で確認し、プレビューからやり直してください。",
+            ...preview,
+          })
+        : null;
     if (!opts.confirm) {
-      return ok({ dry_run: true, executed: false, ...preview });
+      if (opts.stateKey !== undefined) attachPreviewState(opts.stateKey); // #660
+      return ok({ dry_run: true, executed: false, preview_expires_at: previewExpiresAtIso(), ...preview });
     }
+    { const bound = boundPreviewState(); // #660 プレビュー後に状態が変わっていたら実行しない
+      if (bound !== undefined && opts.stateKey !== undefined && bound !== opts.stateKey) {
+        const k = callContext.getStore()?.previewKey; if (k) previewStore.tombstone(k, callContext.getStore()?.preview); // #659
+        return ok({ dry_run: false, executed: false, blocked_reason: "プレビュー後に商品状態・注文状態等が変化しています。安全のため実行しませんでした。もう一度プレビュー（confirm省略）で現在状態を確認してから実行してください。", ...preview });
+      } }
     const blocked = dangerGate(opts.group, envFlag(process.env.BASE_MCP_ENABLE_WRITE), process.env, opts.targetId, opts.confirmTargetId)
       ?? profileGateError(opts.confirmProfile);
     if (blocked) {
@@ -1667,20 +2014,10 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     if (elicitationBlocked) {
       return ok({ dry_run: false, executed: false, blocked_reason: elicitationBlocked, ...preview });
     }
-    // #82: 実行直前に再照合する。呼び出し開始後にプロファイルが
-    // 切り替わっていたら、意図しないショップへの実行を防ぐため中止する。
-    if (client !== pinnedClient() || activeProfile !== pinnedProfile()) {
-      return ok({
-        dry_run: false, executed: false,
-        blocked_reason:
-          `実行しませんでした。呼び出し開始時（プロファイル: ${pinnedProfile()}）から` +
-          `現在のプロファイル（${activeProfile}）へ切り替わっています。` +
-          "意図したショップか list_shop_profiles で確認し、プレビューからやり直してください。",
-        ...preview,
-      });
-    }
+    // #82: elicitation確認中の切替を再照合する。
+    { const switched = profileSwitchBlocked(); if (switched) return switched; }
     // #315: 監査ファイル破損時は実行しない（fail-closed）
-    if (!auditFileHealthy(process.env.BASE_MCP_AUDIT_LOG)) {
+    if (!mockMode && !auditFileHealthy(process.env.BASE_MCP_AUDIT_LOG)) { // #469
       return ok({ dry_run: false, executed: false, blocked_reason: "監査ログファイルが破損しているため実行しませんでした。--verify-auditで確認し、新しいファイルへ切り替えてください。", ...preview });
     }
     // #309: elicitation確認中の状態変化を再照合する
@@ -1688,18 +2025,26 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
       const changed = await opts.reverify();
       if (changed) return ok({ dry_run: false, executed: false, blocked_reason: changed, ...preview });
     }
+    // #786 reverifyのawait中に切り替わっていたら、intent記録前に中止する。
+    { const switched = profileSwitchBlocked(); if (switched) return switched; }
     // #316: 実行前intent記録
-    auditLog({ ts: new Date().toISOString(), tool: opts.tool, group: opts.group, target_id: opts.targetId, result: "intent", profile: pinnedProfile() }); // #322
+    await auditLog({ ts: new Date().toISOString(), tool: opts.tool, group: opts.group, target_id: opts.targetId, result: "intent", profile: pinnedProfile() }); // #322/#663
+    // #786 intent監査のawait中に切り替わっていたら、実行直前に中止する（intentはfailedで閉じる）。
+    { const switched = profileSwitchBlocked();
+      if (switched) {
+        try { await auditLog({ ts: new Date().toISOString(), tool: opts.tool, group: opts.group, target_id: opts.targetId, result: "failed", profile: pinnedProfile() }); } catch { /* 中止自体は維持 */ }
+        return switched;
+      } }
     let result: unknown;
     try { result = await opts.execute(); } catch (e) {
-      try { auditLog({ ts: new Date().toISOString(), tool: opts.tool, group: opts.group, target_id: opts.targetId,
+      try { await auditLog({ ts: new Date().toISOString(), tool: opts.tool, group: opts.group, target_id: opts.targetId,
         result: (e as { outcomeUnknown?: boolean })?.outcomeUnknown ? "unknown" : "failed", profile: pinnedProfile() }); } catch { /* #376 */ }
       throw e;
     }
     { const noBody = result === undefined || result === null; let auditFailed = false;
-      try { auditLog({ ts: new Date().toISOString(), tool: opts.tool, group: opts.group, target_id: opts.targetId,
+      try { await auditLog({ ts: new Date().toISOString(), tool: opts.tool, group: opts.group, target_id: opts.targetId,
         result: noBody ? "executed_no_body" : "executed", profile: pinnedProfile() }); }
-      catch { auditFailed = true; try { auditLog({ ts: new Date().toISOString(), tool: opts.tool, group: opts.group, target_id: opts.targetId, result: "unknown", profile: pinnedProfile() }); } catch { /* #376 成功をエラー化しない */ } }
+      catch { auditFailed = true; try { await auditLog({ ts: new Date().toISOString(), tool: opts.tool, group: opts.group, target_id: opts.targetId, result: "unknown", profile: pinnedProfile() }); } catch { /* #376 成功をエラー化しない */ } }
       return ok({
         executed: true, ...(auditFailed ? { audit_log_failed: true, note: "実行は成功しましたが監査ログ追記に失敗しました。再送せず対象状態を確認してください。" } : {}),
         tool: opts.tool,
@@ -1722,7 +2067,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
 
   const confirmArgs = {
     confirm: z.boolean().optional().describe("trueのときだけ実際に実行します。省略・false（既定）は現在状態と影響のプレビュー（dry-run）のみ。"),
-    confirm_target_id: z.string().optional().describe("対象IDの明示一致確認。プレビューのrequired_confirm_target_idを正確に再入力してください。省略時は実行しません。"),
+    confirm_target_id: z.string().max(128).optional().describe("対象IDの明示一致確認。プレビューのrequired_confirm_target_idを正確に再入力してください。省略時は実行しません。"),
     ...confirmProfileArg,
   };
 
@@ -1737,6 +2082,14 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   const fetchOrderRaw = async (uniqueKey: string) => ({ order: unwrap(await pinnedClient().get(`/api/orders/${encodeURIComponent(uniqueKey)}`, {}, { noCache: true }), "order") });
   const orderLines = (order: Record<string, unknown>) =>
     (Array.isArray(order.lines) ? order.lines : []) as Array<Record<string, unknown>>;
+  // #491 キャンセル済み・発送済み注文への個人情報/金額更新はプレビュー段階で止める
+  const requireOrderUpdatable = (order: Record<string, unknown>, action: string) => {
+    const status = String(order.status ?? "");
+    if (isCancelled(order)) throw new Error(`キャンセル済み注文のため${action}できません。`);
+    const delivery = (order.delivery ?? {}) as Record<string, unknown>;
+    if (status === "dispatched" || order.dispatched_at || order.dispatched || delivery.dispatched_at)
+      throw new Error(`発送済み注文のため${action}できません（配送・決済へ反映されず、通知だけが送られる恐れがあります）。`);
+  };
   const orderPreview = (order: Record<string, unknown>, lineIds?: number[]) => ({
     unique_key: order.unique_key,
     status: order.status,
@@ -1763,21 +2116,31 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   };
 
   // #309/#310: 注文系危険操作の前提状態と実行直前再照合
-  const orderStateKey = (order: Record<string, unknown>) => JSON.stringify({
-    status: order.status,
-    lines: orderLines(order).map((l) => [l.id, l.status, l.amount]).sort(),
-  });
+  // #422 再照合キーは order-state.ts（customer/配送先/日時/amounts/明細price等を含む）
   const requireLinesActionable = (order: Record<string, unknown>, lineIds: number[], action: string) => {
     const bad = orderLines(order).filter((l) => lineIds.includes(Number(l.id)) &&
-      ["dispatched", "cancelled", "canceled"].includes(String(l.status)));
+      (String(l.status)==="dispatched"||isCancelled(l)));
     if (bad.length > 0) throw new Error(`対象明細は既に${bad.map((l) => String(l.status)).join(",")}のため${action}できません（明細ID: ${bad.map((l) => String(l.id)).join(", ")}）。`);
-    if (["cancelled", "canceled"].includes(String(order.status))) throw new Error("キャンセル済み注文のため操作できません。");
+    if (isCancelled(order)) throw new Error("キャンセル済み注文のため操作できません。");
   };
   const orderReverify = (uniqueKey: string, before: Record<string, unknown>) => async () => {
     const { order } = await fetchOrderRaw(uniqueKey);
     if (!order) return "実行しませんでした。確認中に対象注文が見つからなくなりました。プレビューからやり直してください。";
     return orderStateKey(order) === orderStateKey(before) ? null
-      : "実行しませんでした。確認中に注文状態（status・明細）が変化しました。プレビューからやり直してください。";
+      : "実行しませんでした。確認中に注文状態（status・明細・金額・配送先等）が変化しました。プレビューからやり直してください。";
+  };
+  // #478/#594/#660 状態指紋は前方定義（itemStateKey等）を共用する
+  const itemReverify = (itemId: number, before: Record<string, unknown>) => async () => {
+    const { item } = await fetchItemRaw(itemId);
+    if (!item) return "実行しませんでした。確認中に対象商品が見つからなくなりました。プレビューからやり直してください。";
+    return itemStateKey(item) === itemStateKey(before) ? null
+      : "実行しませんでした。確認中に商品状態（公開状態・価格・在庫・種類・画像・カテゴリ等）が変化しました。プレビューからやり直してください。";
+  };
+  const categoryReverify = (categoryId: number, before: Record<string, unknown>) => async () => {
+    const { category } = await fetchCategoryRaw(categoryId);
+    if (!category) return "実行しませんでした。確認中に対象カテゴリが見つからなくなりました。プレビューからやり直してください。";
+    return categoryStateKey(category) === categoryStateKey(before) ? null // #594
+      : "実行しませんでした。確認中にカテゴリ状態が変化しました。プレビューからやり直してください。";
   };
   const noBodyOrderNote =
     "成功しましたが注文本体は返りませんでした（204）。同じリクエストを再送せず、get_order で注文状態を確認してください。";
@@ -1791,7 +2154,8 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     const { item } = await fetchItemRaw(item_id);
     if (!item) throw new Error(`商品が見つかりません: item_id=${item_id}`);
     return runDangerous({
-      group: "delete", tool: "delete_item", targetId: String(item_id), confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
+      reverify: itemReverify(item_id, item), // #478
+      group: "delete", stateKey: itemStateKey(item), tool: "delete_item", targetId: String(item_id), confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: { id: item.id, title: item.title ?? item.name, visible: item.visible, price: item.price, stock: item.stock,
           variations: Array.isArray(item.variations) ? item.variations.length : undefined,
@@ -1813,7 +2177,8 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     const { item } = await fetchItemRaw(item_id);
     if (!item) throw new Error(`商品が見つかりません: item_id=${item_id}`);
     return runDangerous({
-      group: "publish", tool: "set_item_visibility", targetId: String(item_id), confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
+      reverify: itemReverify(item_id, item), // #478
+      group: "publish", stateKey: itemStateKey(item), tool: "set_item_visibility", targetId: String(item_id), confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: { id: item.id, title: item.title ?? item.name, visible: item.visible },
         proposed: { visible },
@@ -1834,7 +2199,8 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     const { category } = await fetchCategoryRaw(category_id);
     if (!category) throw new Error(`カテゴリが見つかりません: category_id=${category_id}`);
     return runDangerous({
-      group: "delete", tool: "delete_category", targetId: String(category_id), confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
+      reverify: categoryReverify(category_id, category), // #478
+      group: "delete", stateKey: categoryStateKey(category), tool: "delete_category", targetId: String(category_id), confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: { id: category.id, name: category.name },
         impact: ["カテゴリが削除され、商品との関連も外れます。商品自体は削除されません"],
@@ -1850,11 +2216,14 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     annotations: dangerAnn,
     inputSchema: { item_id: z.number().int().positive().describe("対象商品のID（list_items等で確認）。"), variation_id: z.number().int().positive().describe("削除する種類のID（list_item_variationsで確認）。"), ...confirmArgs },
   }, async ({ item_id, variation_id, confirm, confirm_target_id, confirm_profile }) => {
-    const data = (await pinnedClient().get(`/api/items/${item_id}/variations`)) as { variations?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
+    const data = (await pinnedClient().get(`/api/items/${item_id}/variations`, {}, { noCache: true })) as { variations?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>; // #478
     const variation = (Array.isArray(data) ? data : data.variations ?? []).find((v) => Number(v.id) === variation_id);
     if (!variation) throw new Error(`種類が見つかりません: item_id=${item_id}, variation_id=${variation_id}`);
     return runDangerous({
-      group: "delete", tool: "delete_variation", targetId: `${item_id}:${variation_id}`, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
+      reverify: async () => { const d2=(await pinnedClient().get(`/api/items/${item_id}/variations`,{},{noCache:true})) as any; const list2=(Array.isArray(d2)?d2:d2.variations??[]) as Array<Record<string,unknown>>; const v2=list2.find((v:any)=>Number(v.id)===variation_id); const beforeList=(Array.isArray(data)?data:data.variations??[]) as Array<Record<string,unknown>>;
+        return !v2 ? "実行しませんでした。確認中に対象種類が見つからなくなりました。プレビューからやり直してください。"
+        : (variationStateKey(v2)===variationStateKey(variation) && JSON.stringify(list2.map(variationStateKey))===JSON.stringify(beforeList.map(variationStateKey)) ? null : "実行しませんでした。確認中に種類状態が変化しました。プレビューからやり直してください。"); }, // #478/#594 コード/JAN・他種類の変化も検知
+      group: "delete", stateKey: JSON.stringify((Array.isArray(data)?data:data.variations??[]).map((v)=>variationStateKey(v))), tool: "delete_variation", targetId: `${item_id}:${variation_id}`, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: { item_id, variation_id, name: variation.name, stock: variation.stock },
         impact: ["種類とその在庫が削除され、復元できません"],
@@ -1870,11 +2239,14 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     annotations: dangerAnn,
     inputSchema: { item_id: z.number().int().positive().describe("対象商品のID（list_items等で確認）。"), image_id: z.number().int().positive().describe("削除する画像のID（list_item_imagesで確認）。"), ...confirmArgs },
   }, async ({ item_id, image_id, confirm, confirm_target_id, confirm_profile }) => {
-    const data = (await pinnedClient().get(`/api/items/${item_id}/images`)) as { images?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
+    const data = (await pinnedClient().get(`/api/items/${item_id}/images`, {}, { noCache: true })) as { images?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>; // #478
     const image = (Array.isArray(data) ? data : data.images ?? []).find((i) => Number(i.id) === image_id);
     if (!image) throw new Error(`画像が見つかりません: item_id=${item_id}, image_id=${image_id}`);
     return runDangerous({
-      group: "delete", tool: "delete_item_image", targetId: `${item_id}:${image_id}`, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
+      reverify: async () => { const d2=(await pinnedClient().get(`/api/items/${item_id}/images`,{},{noCache:true})) as any; const list2=(Array.isArray(d2)?d2:d2.images??[]) as Array<Record<string,unknown>>; const i2=list2.find((i:any)=>Number(i.id)===image_id); const beforeList=(Array.isArray(data)?data:data.images??[]) as Array<Record<string,unknown>>;
+        return !i2 ? "実行しませんでした。確認中に対象画像が見つからなくなりました。プレビューからやり直してください。"
+        : (imageStateKey(i2)===imageStateKey(image) && JSON.stringify(list2.map(imageStateKey))===JSON.stringify(beforeList.map(imageStateKey)) ? null : "実行しませんでした。確認中に画像状態が変化しました。プレビューからやり直してください。"); }, // #478/#594 順序・他画像の変化も検知
+      group: "delete", stateKey: JSON.stringify((Array.isArray(data)?data:data.images??[]).map((i)=>imageStateKey(i))), tool: "delete_item_image", targetId: `${item_id}:${image_id}`, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: { item_id, image_id, url: image.url },
         impact: ["画像が削除されます。戻すには再アップロードが必要です"],
@@ -1897,7 +2269,10 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     const cats = (Array.isArray(item.categories) ? item.categories : []) as Array<Record<string, unknown>>;
     const member = cats.some((c) => Number(c.id) === category_id);
     return runDangerous({
-      group: "delete", tool: "remove_item_from_category", targetId: `${category_id}:${item_id}`, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
+      reverify: async () => { const c2=await categoryReverify(category_id, category)(); if(c2) return c2; const {item:item2}=await fetchItemRaw(item_id); if(!item2) return "実行しませんでした。確認中に対象商品が見つからなくなりました。プレビューからやり直してください。"; const member2=(Array.isArray(item2.categories)?item2.categories:[]).some((c:any)=>Number(c.id)===category_id);
+        const catsKey=(it:Record<string,unknown>)=>JSON.stringify((Array.isArray(it.categories)?it.categories:[]).map((c:any)=>[c.id,c.name??null,c.parent_id??c.parent?.id??null]));
+        return member2===member && catsKey(item2)===catsKey(item) && (item2.title??item2.name)===(item.title??item.name) && item2.visible===item.visible ? null : "実行しませんでした。確認中にカテゴリ付けが変化しました。プレビューからやり直してください。"; }, // #478/#594
+      group: "delete", stateKey: JSON.stringify([categoryStateKey(category), itemStateKey(item), member]), tool: "remove_item_from_category", targetId: `${category_id}:${item_id}`, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: { category_id, category_name: category.name, item_id, item_title: item.title ?? item.name, member },
         impact: [member ? "商品がこのカテゴリから外れます（商品自体は残ります）" : "商品はこのカテゴリに付いていません（実行しても変化しない可能性があります）"],
@@ -1926,7 +2301,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     requireLinesActionable(order, order_line_ids, "発送");
     return runDangerous({
       reverify: orderReverify(unique_key, order),
-      group: "dispatch_cancel", tool: "dispatch_order", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
+      group: "dispatch_cancel", stateKey: orderStateKey(order), tool: "dispatch_order", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: orderPreview(order, order_line_ids),
         proposed: { order_line_ids, delivery_company_id: delivery_company_id ?? null,
@@ -1963,7 +2338,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     requireLinesActionable(order, order_line_ids, "キャンセル");
     return runDangerous({
       reverify: orderReverify(unique_key, order),
-      group: "dispatch_cancel", tool: "cancel_order", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
+      group: "dispatch_cancel", stateKey: orderStateKey(order), tool: "cancel_order", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: orderPreview(order, order_line_ids),
         proposed: { order_line_ids },
@@ -2011,24 +2386,34 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     if (JSON.stringify(currentIds) !== JSON.stringify(proposedIds)) {
       throw new Error(`全明細の指定が必要です。現在の明細ID: ${currentIds.join(", ")} / 指定: ${proposedIds.join(", ")}`);
     }
-    if (["cancelled", "canceled"].includes(String(order.status))) throw new Error("キャンセル済み注文のため金額更新できません。");
+    requireOrderUpdatable(order, "金額更新"); // #491
     if (confirm && lines.some((l) => l.amount === 0) && !envFlag(process.env.BASE_MCP_ENABLE_DISPATCH_CANCEL))
       throw new Error("数量0（明細キャンセル）を含むため BASE_MCP_ENABLE_DISPATCH_CANCEL=1 も必要です。");
     { const seenShip=new Set<number>(); for(const g of shipping_lines) for(const id of g.order_line_ids){ if(!currentIds.includes(id)) throw new Error(`shipping_linesの明細ID ${id} はこの注文に存在しません。`); if(seenShip.has(id)) throw new Error(`shipping_linesの明細ID ${id} が重複しています。`); seenShip.add(id);} } // #323 参照整合
-    const proposedSubtotal = lines.reduce((sum, l) => sum + l.price * l.amount + l.shipping_fee +
+    // #538 amounts.shipping_feeが注文全体の送料。明細送料・shipping_lines送料はその内訳であり
+    // 合計へ二重加算しない。shipping_lines指定時はその合計を全体送料として反映する。
+    const shippingLinesTotal = shipping_lines.reduce((sum, g) => sum + g.shipping_fee, 0);
+    const effectiveShippingFee = shipping_lines.length ? shippingLinesTotal : amounts.shipping_fee;
+    const proposedSubtotal = lines.reduce((sum, l) => sum + l.price * l.amount +
       l.options.reduce((s2, o) => s2 + o.price * l.amount, 0), 0);
+    { // #700 負の最終合計・オプションID重複・空送料グループをプレビュー前に止める
+      for (const l of lines) { const ids=l.options.map(o=>o.option_id); if (new Set(ids).size!==ids.length) throw new Error(`明細ID ${l.id} のオプションIDが重複しています。`); }
+      if (shipping_lines.some(g=>g.order_line_ids.length===0)) throw new Error("shipping_linesに空のorder_line_idsを持つ送料グループがあります。");
+      const est = proposedSubtotal + effectiveShippingFee - amounts.coupon_discount.amount + amounts.adjustment.amount;
+      if (est < 0) throw new Error(`推定最終合計が負（${est}円）になるため実行しませんでした。割引・調整額を見直してください。`);
+    }
     return runDangerous({
       reverify: orderReverify(unique_key, order),
-      group: "order_personal_update", tool: "update_order_amounts", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
+      group: "order_personal_update", stateKey: orderStateKey(order), tool: "update_order_amounts", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: orderPreview(order),
-        proposed: { lines, shipping_lines, amounts, proposed_lines_subtotal: proposedSubtotal, proposed_total_estimate: proposedSubtotal + amounts.shipping_fee - amounts.coupon_discount.amount + amounts.adjustment.amount }, // #323 最終合計目安
+        proposed: { lines, shipping_lines, amounts, proposed_lines_subtotal: proposedSubtotal, proposed_shipping_fee: effectiveShippingFee, shipping_lines_total: shippingLinesTotal, proposed_total_estimate: proposedSubtotal + effectiveShippingFee - amounts.coupon_discount.amount + amounts.adjustment.amount }, // #323 最終合計目安
         impact: ["ショップと購入者へ注文金額変更メールが送信されます（金額が同じでも送信）",
           "決済手段・注文状態により決済金額が変更されます", "数量0の明細はキャンセルされます"],
         reversibility: "一部可",
       },
       execute: async () => {
-        const res = await pinnedClient().put(`/api/orders/${encodeURIComponent(unique_key)}`, { lines, shipping_lines, amounts });
+        const res = await pinnedClient().put(`/api/orders/${encodeURIComponent(unique_key)}`, { lines, shipping_lines, amounts: { ...amounts, shipping_fee: effectiveShippingFee } }); // #538 shipping_lines合計を全体送料へ反映
         return res === undefined || res === null ? res : maskPersonalInfo(res);
       },
       noBodyNote: noBodyOrderNote,
@@ -2047,9 +2432,10 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   }, async ({ unique_key, mail_address, confirm, confirm_target_id, confirm_profile }) => {
     const { order } = await fetchOrderRaw(unique_key);
     if (!order) throw new Error(`注文が見つかりません: unique_key=${unique_key}`);
+    requireOrderUpdatable(order, "メールアドレス更新"); // #491
     return runDangerous({
       reverify: orderReverify(unique_key, order),
-      group: "order_personal_update", tool: "update_order_customer_email", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
+      group: "order_personal_update", stateKey: orderStateKey(order), tool: "update_order_customer_email", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: orderPreview(order),
         proposed: maskPersonalInfo({ mail_address }),
@@ -2082,13 +2468,14 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   }, async ({ unique_key, name_first, name_last, zip_code, prefecture, address, address2, tel, confirm, confirm_target_id, confirm_profile }) => {
     const { order } = await fetchOrderRaw(unique_key);
     if (!order) throw new Error(`注文が見つかりません: unique_key=${unique_key}`);
+    requireOrderUpdatable(order, "配送先更新"); // #491
     const body = {
       name: { first: name_first, last: name_last },
       address: { zip_code, prefecture, address, address2, tel },
     };
     return runDangerous({
       reverify: orderReverify(unique_key, order),
-      group: "order_personal_update", tool: "update_order_shipping_address", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
+      group: "order_personal_update", stateKey: orderStateKey(order), tool: "update_order_shipping_address", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: orderPreview(order),
         proposed: maskPersonalInfo(body),
@@ -2116,12 +2503,13 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   }, async ({ unique_key, delivery_date, delivery_time_zone, confirm, confirm_target_id, confirm_profile }) => {
     const { order } = await fetchOrderRaw(unique_key);
     if (!order) throw new Error(`注文が見つかりません: unique_key=${unique_key}`);
+    requireOrderUpdatable(order, "配送希望日時更新"); // #491
     if (delivery_time_zone) { const h1 = Number(delivery_time_zone.slice(0, 2)), h2 = Number(delivery_time_zone.slice(2));
       if (h1 > 23 || h2 > 24 || h1 >= h2) throw new Error("delivery_time_zone は開始<終了・24時以内の4桁（例: 1214）で指定してください。"); } // #317
     const body = { delivery_date: delivery_date ?? null, delivery_time_zone: delivery_time_zone ?? null };
     return runDangerous({
       reverify: orderReverify(unique_key, order),
-      group: "order_personal_update", tool: "update_order_delivery_datetime", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
+      group: "order_personal_update", stateKey: orderStateKey(order), tool: "update_order_delivery_datetime", targetId: unique_key, confirm, confirmTargetId: confirm_target_id, confirmProfile: confirm_profile,
       preview: {
         current: { ...orderPreview(order), delivery_date: order.delivery_date ?? null, delivery_time_zone: order.delivery_time_zone ?? null },
         proposed: body,
@@ -2142,15 +2530,17 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     description:
       "定義済みショッププロファイル（名前→トークンの環境変数名）と現在の操作対象を一覧します。トークンの値は返しません（有無のみ）。" +
       "定義は環境変数 BASE_MCP_PROFILES=\"main=BASE_ACCESS_TOKEN,sub=BASE_MCP_TOKEN_SUB\" 形式、または既存の BASE_MCP_SHOPS（トークンは BASE_MCP_TOKEN_<名前大文字>）です。" +
-      "未定義時は既定トークンの default のみです。書き込み前に、意図したショップが active か必ず確認してください。",
+      "未定義時は既定トークンの default のみです。書き込み前に、意図したショップが active か必ず確認してください。必要なスコープ: なし（API呼び出しなし）。",
     inputSchema: {},
     annotations: readOnly,
   }, async () => {
     try {
+      const dupGroups = duplicateTokenProfiles(process.env, initialTokenRef); // #585/#666
       return ok({
         active_profile: pinnedProfile(),
         mock_mode: mockMode,
-        profiles: describeShopProfiles(process.env, pinnedProfile()),
+        profiles: describeShopProfiles(process.env, pinnedProfile(), initialTokenRef), // #666
+        ...(dupGroups.length ? { duplicate_token_profiles: dupGroups, warning: `プロファイル ${dupGroups.map((g)=>g.join(" / ")).join("、")} が同一のトークン値を共有しています（同じショップとして二重計上・誤ラベルの原因になります。値は表示しません）。店舗ごとに別のトークンを設定するか、不要な定義を外してください。` } : {}),
         note: "プロファイル切替は switch_shop_profile（confirm必須）で行います。プロファイル定義時は、書き込み実行に confirm_profile への現在プロファイル名の明示一致が必須です（誤爆防止）。",
       });
     } catch (e) { return err(e); }
@@ -2161,7 +2551,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     description:
       "操作対象ショップ（プロファイル）を切り替えます。以後の全ツール（読み取り・書き込み・Resources）が切替先ショップに対して実行されます。" +
       "【注意】切替を忘れると、意図しないショップへ書き込む事故につながります。confirm=true を指定しない限りプレビューだけ返し、切り替えません。" +
-      "プロファイル定義時は書き込み実行に confirm_profile の明示一致も必須です。トークンの値は返しません。",
+      "プロファイル定義時は書き込み実行に confirm_profile の明示一致も必須です。トークンの値は返しません。必要なスコープ: なし（切替自体はAPI呼び出しなし。以後のツールには各スコープが必要です）。",
     inputSchema: {
       profile: z.string().min(1).max(64).describe("切替先プロファイル名。list_shop_profiles で確認できます。default で既定トークンへ戻ります。"),
       confirm: z.boolean().optional().describe("trueのときだけ実際に切り替えます。省略時はプレビューだけ返します。"),
@@ -2174,7 +2564,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
         const names = allShopProfiles(process.env).map((p) => p.name).join(", ");
         return err(new Error(`プロファイル "${args.profile}" は定義されていません。定義済み: ${names}。BASE_MCP_PROFILES か BASE_MCP_SHOPS で定義してください。`));
       }
-      const tokenPresent = Boolean(process.env[target.tokenEnv]?.trim());
+      const tokenPresent = Boolean(effectiveTokenValue(process.env, target.tokenEnv)); // #704 トークンファイル経由も有り
       if (!args.confirm) {
         return ok({
           dry_run: true,
@@ -2185,10 +2575,10 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
           warning: "切り替えると以後の全ツールが切替先ショップを対象にします。実行するには confirm=true を指定してください。",
         });
       }
-      if (target.name === "default" && target.source === "default") {
-        client = initialClient;
+      if (target.name === initialProfileName) {
+        client = initialClient; // #584 default実体（main等）・トークンファイル解決済みクライアントへ戻す
       } else {
-        const token = process.env[target.tokenEnv];
+        const token = effectiveTokenValue(process.env, target.tokenEnv); // #704
         if (!token?.trim()) { // #350
           return err(new Error(`プロファイル "${target.name}" のトークンが未設定です。環境変数 ${target.tokenEnv} を設定してください。切替は行っていません。`));
         }
@@ -2209,14 +2599,19 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   // ---- 外部評価対応 #71-81（品質・効率・信頼性） ----
   server.registerTool("recommend_tools", {
     title: "ツール自動選択補助",
-    description: "やりたいことを日本語で渡すと、使うべきツールの候補を順に返します。ツール選択に迷ったら最初に使ってください。API呼び出しはしません。",
+    description: "やりたいことを日本語で渡すと、使うべきツールの候補を順に返します。ツール選択に迷ったら最初に使ってください。API呼び出しはしません。必要なスコープ: なし。",
     inputSchema: { query: z.string().min(1).max(500).describe("やりたいこと。例: 今月の売上と在庫状況を分析して") },
     annotations: readOnly,
-  }, async (args) => ok(envelope({ query: args.query, recommended_tools: recommendTools(args.query).filter((n)=>toolProfile.profile==="all"||isToolAllowed(n,toolProfile,{readOnlyHint:!["bulk_update_stock","adjust_stock","update_stock","clone_item_draft","create_item_draft"].includes(n)})) })));
+  }, async (args) => {
+    // #587 readonly時は未登録の書き込み系を推奨しない（profile=allでも同じ）。
+    const WRITE_TOOLS = new Set(["bulk_update_stock","adjust_stock","update_stock","clone_item_draft","create_item_draft","notify_low_stock","notify_undispatched","notify_daily_sales","clear_cache","switch_shop_profile","update_item","create_category","set_shop_memo","add_variation","update_variation","reorder_variations","create_upload_url","add_item_image","reorder_item_images","update_category","add_item_to_category","reorder_item","reorder_category","bulk_create_item_drafts","bulk_add_item_images","import_item_csv_drafts","delete_item","set_item_visibility","delete_category","delete_variation","delete_item_image","remove_item_from_category","dispatch_order","cancel_order","update_order_amounts","update_order_customer_email","update_order_shipping_address","update_order_delivery_datetime"]);
+    const recommended = recommendTools(args.query).filter((n)=>isToolAllowed(n,toolProfile,{readOnlyHint:!WRITE_TOOLS.has(n)}));
+    return ok(envelope({ query: args.query, recommended_tools: recommended, ...(toolProfile.readonly ? { note: "Read-Only安全モードのため、書き込み系ツールは推奨から除外しています。" } : {}) }));
+  });
 
   server.registerTool("server_metrics", {
     title: "可観測性メトリクス",
-    description: "このプロセスのAPI呼び出し数・エラー率・平均応答時間・再試行数・キャッシュ命中率を返します。トークンや個人情報は含みません。",
+    description: "このプロセスのAPI呼び出し数・エラー率・平均応答時間・再試行数・キャッシュ命中率を返します。トークンや個人情報は含みません。必要なスコープ: なし（API呼び出しなし）。",
     inputSchema: {}, annotations: readOnly,
   }, async () => ok(envelope(pinnedClient().metricsSummary(), { active_profile: pinnedProfile() })));
 
@@ -2291,20 +2686,21 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
 
   // ---- v0.0.17 候補141〜148 実用・安全・導入 ----
   server.registerTool("export_catalog",{title:"商品カタログ書き出し",description:"商品とカテゴリをバックアップ・移行・棚卸し用に書き出します。注文・個人情報は含みません。format=csvは表計算向け（数式インジェクション対策済み）。読み取りのみ。必要なスコープ: items.read。",inputSchema:{format:z.enum(["json","csv"]).optional().describe("出力形式。json（既定、商品とカテゴリ）またはcsv（表計算向け）。"),max_items:z.number().int().min(1).max(500).optional().describe("走査する商品の最大件数（件、既定500件）。商品数が多いショップでは増やしてください。")},annotations:readOnly},async(args)=>{try{
-    const max=args.max_items??500; const [items,categories]=await Promise.all([fetchItems(pinnedClient(),max),pinnedClient().get("/api/item_categories")]);
-    const truncated=items.length>=max;
+    const max=args.max_items??500; const [fetched,categories]=await Promise.all([fetchItems(pinnedClient(),max+1),pinnedClient().get("/api/item_categories")]);
+    const truncated=fetched.length>max; const items=fetched.slice(0,max); // #542 ちょうどmax件を打ち切りと誤検知しない
     if((args.format??"json")==="csv") return ok(envelope({format:"csv",item_count:items.length,truncated,csv:catalogToCsv(items as any[]),note:"カテゴリ詳細はformat=jsonで取得してください。"},{active_profile:pinnedProfile()}));
     return ok(envelope({format:"json",item_count:items.length,truncated,items,categories},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
 
-  server.registerTool("validate_item_csv",{title:"商品CSV検証",description:"商品一括登録用CSV（name,price,stock,detail,identifier／日本語ヘッダー可）を登録前に検証し、行ごとのエラーと下書きデータを返します。作成はしません。API呼び出しなし。",inputSchema:{csv:z.string().min(1).max(200000).describe("検証する商品CSV本文（name,price,stock,detail,identifier／日本語ヘッダー可、最大20万文字）。作成はしません。")},annotations:readOnly},async(args)=>ok(envelope(validateItemCsv(args.csv))));
+  server.registerTool("validate_item_csv",{title:"商品CSV検証",description:"商品一括登録用CSV（name,price,stock,detail,identifier／日本語ヘッダー可）を登録前に検証し、行ごとのエラーと下書きデータを返します。作成はしません。API呼び出しなし。必要なスコープ: なし。",inputSchema:{csv:z.string().min(1).max(200000).describe("検証する商品CSV本文（name,price,stock,detail,identifier／日本語ヘッダー可、最大20万文字）。作成はしません。")},annotations:readOnly},async(args)=>ok(envelope(validateItemCsv(args.csv))));
 
-  server.registerTool("clear_cache",{title:"キャッシュ消去",description:"このプロセスの応答キャッシュを消去し、次回取得で最新状態を取り直します。BASE側のデータは変更しません。管理画面で直接編集した直後などに使ってください。",inputSchema:{},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},async()=>{const before=pinnedClient().metricsSummary().cache; pinnedClient().clearCache(); return ok(envelope({cleared:true,before,after:pinnedClient().metricsSummary().cache},{active_profile:pinnedProfile()}));});
+  server.registerTool("clear_cache",{title:"キャッシュ消去",description:"このプロセスの応答キャッシュを消去し、次回取得で最新状態を取り直します。BASE側のデータは変更しません。管理画面で直接編集した直後などに使ってください。必要なスコープ: なし（API呼び出しなし）。",inputSchema:{},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},async()=>{const before=pinnedClient().metricsSummary().cache; pinnedClient().clearCache(); return ok(envelope({cleared:true,before,after:pinnedClient().metricsSummary().cache},{active_profile:pinnedProfile()}));});
 
-  server.registerTool("clone_item_draft",{title:"商品を下書き複製",description:"既存商品の名前・価格・説明をコピーして非公開の下書きを作成します。在庫は既定0、商品コードは重複防止のためコピーしません。種類・画像・カテゴリはコピーされません。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.create。",inputSchema:{item_id:z.number().int().min(1).describe("複製元の商品ID（list_items等で確認）。"),new_name:z.string().min(1).max(255).optional().describe("複製後の商品名。省略時は複製元名＋「（コピー）」。"),copy_stock:z.boolean().optional().describe("trueで複製元の在庫数を引き継ぎます。省略・false（既定）は在庫0。"),new_identifier:z.string().max(255).optional().describe("複製後の商品コード。省略時は未設定（重複防止のため複製元のコードはコピーしません）。"),confirm:z.boolean().optional().describe("trueのときだけ実際に実行します。省略・false（既定）はプレビュー（dry-run）のみ。"),...confirmProfileArg},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}},async(args)=>{try{
-    const source=await fetchItemRec(args.item_id); const payload=cloneDraftPayload(source,args);
-    if(!args.confirm) return ok({dry_run:true,source_item_id:args.item_id,payload,not_copied:["variations","images","categories","identifier（new_identifier指定時を除く）"],note:"プレビューです。作成するにはconfirm=trueを指定してください。作成しても非公開です。"});
+  server.registerTool("clone_item_draft",{title:"商品を下書き複製",description:"既存商品の名前・価格・説明をコピーして非公開の下書きを作成します。在庫は既定0、商品コードは重複防止のためコピーしません。種類・画像・カテゴリはコピーされません。BASE_MCP_ENABLE_WRITE=1とconfirm=trueが必要で、省略時はプレビューだけ返します。必要なスコープ: items.read / items.create。",inputSchema:{item_id:z.number().int().min(1).describe("複製元の商品ID（list_items等で確認）。"),new_name:z.string().min(1).max(255).optional().describe("複製後の商品名。省略時は複製元名＋「（コピー）」。"),copy_stock:z.boolean().optional().describe("trueで複製元の在庫数を引き継ぎます。省略・false（既定）は在庫0。"),new_identifier:z.string().max(50).regex(/^[a-zA-Z0-9_-]+$/).optional().describe("複製後の商品コード。省略時は未設定（重複防止のため複製元のコードはコピーしません）。"),confirm:z.boolean().optional().describe("trueのときだけ実際に実行します。省略・false（既定）はプレビュー（dry-run）のみ。"),...confirmProfileArg},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}},async(args)=>{try{
+    const source=await fetchItemRec(args.item_id, true); const payload=cloneDraftPayload(source,args); // #500/#589 プレビューも最新状態で束縛
+    if(!args.confirm) { attachPreviewState(cloneStateKey(source)); return ok({dry_run:true,source_item_id:args.item_id,payload,preview_expires_at:previewExpiresAtIso(),not_copied:["variations","images","categories","identifier（new_identifier指定時を除く）"],note:"プレビューです。作成するにはconfirm=trueを指定してください。作成しても非公開です。プレビュー後に複製元が変化した場合・有効期限（10分）を過ぎた場合は再プレビューが必要です。"}); }
     const gate=writeGate(args.confirm,args.confirm_profile); if(gate) return gate;
+    const boundClone=boundPreviewState(); if(boundClone!==undefined && boundClone!==cloneStateKey(source)) return previewStateChangedError(); // #589
     const created=await pinnedClient().post("/api/items",payload);
     const snapshot=creationSnapshot("clone_item_draft",payload.name,{existed:false,source_item_id:args.item_id},"delete_item","複製で作成した下書きです。戻す場合は作成された商品IDを指定して delete_item（危険操作・既定無効）で削除してください。");
     return ok({dry_run:false,source_item_id:args.item_id,created_visible:false,item:compactValue(created),...withUndo(snapshot)});
@@ -2339,37 +2735,42 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   }catch(e){return err(e);}});
 
   server.registerTool("diff_catalog_preview",{title:"カタログ差分プレビュー",description:"過去にexport_catalogで書き出した商品配列と現在の商品を比べ、追加・消滅・変更（名前・価格・在庫・公開状態）を返します。復元や更新はしません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{previous_items:z.array(z.record(z.string(),z.unknown())).max(500).describe("過去にexport_catalogで書き出した商品配列（最大500件）。現在の商品と比較します。")},annotations:readOnly},async(args)=>{try{
-    const current=await fetchItems(pinnedClient(),500);
-    return ok(envelope({...diffCatalog(current as any[],args.previous_items as any[]),current_truncated:current.length>=500},{active_profile:pinnedProfile()}));
+    if (args.previous_items.some((r:any)=>{try{return JSON.stringify(r).length>10000;}catch{return true;}})) return err(new Error("previous_itemsの各レコードは10,000文字以内にしてください。")); // #702
+    const fetched=await fetchItems(pinnedClient(),501);
+    const current=fetched.slice(0,500);
+    return ok(envelope({...diffCatalog(current as any[],args.previous_items as any[]),current_truncated:fetched.length>500},{active_profile:pinnedProfile()})); // #542 ちょうど500件を誤検知しない
   }catch(e){return err(e);}});
 
   server.registerTool("picking_list",{title:"未発送ピッキングリスト",description:"未発送注文を古い順に、商品名・数量の明細と商品別合計で返します。氏名・住所・メール等の個人情報は含みません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(1).max(180).optional().describe("対象期間（日数、今日を含む直近90日が既定）。注文取得の範囲です。"),max_details:z.number().int().min(1).max(50).optional().describe("明細を取得する未発送注文の上限（件、既定20件、古い順）。")},annotations:readOnly},async(args)=>{try{
     const to=jstToday(); const from=addDaysToDateString(to,-((args.days??90)-1));
     const r=await fetchOrders(pinnedClient(),from,to);
-    const undispatched=r.orders.filter((o:any)=>["ordered","unpaid","unshippable","shipping"].includes(o.status)&&!o.dispatched&&!o.dispatched_at&&!o.delivery?.dispatched_at).sort((a:any,b:any)=>String(a.ordered_at).localeCompare(String(b.ordered_at))); // #355 古い順・定義統一
-    const details:Record<string,any>={};
-    let detailsFailed=0; for(const o of undispatched.slice(0,args.max_details??20)){ try{ const d:any=await pinnedClient().get(`/api/orders/${encodeURIComponent(o.unique_key)}`); details[o.unique_key]=normalizeOrder(d.order??d); }catch{ detailsFailed++; } }
-    return ok(envelope({...pickingList(r.orders as any[],details),period:{from,to},truncated:r.truncated,details_fetched:Object.keys(details).length,details_failed:detailsFailed,undispatched_total:undispatched.length,details_truncated:undispatched.length>(args.max_details??20)},{active_profile:pinnedProfile()}));
+    const undispatched=r.orders.filter((o:any)=>undispatchedOrderState(o)==="pending").sort((a:any,b:any)=>(parseTimestampMs(a.ordered_at)??parseTimestampMs(a.created_at)??Infinity)-(parseTimestampMs(b.ordered_at)??parseTimestampMs(b.created_at)??Infinity)); // #355 古い順・pickingListと同判定（status空白/大小ゆれ・日時でないdispatched_atも統一）でundispatched_totalと整合
+    const details:Record<string,any>=Object.create(null); // 判定71 "__proto__" キーの詳細を保持する
+    let detailsFailed=0,detailsMissingKey=0; for(const o of undispatched.slice(0,args.max_details??20)){ if(!hasUniqueKey(o)){detailsMissingKey++;continue;} try{ const d:any=await pinnedClient().get(`/api/orders/${encodeURIComponent(o.unique_key)}`); details[o.unique_key]=normalizeOrder(d) /* 判定72 wrapper外側（cancelled:true等）も拾う */; }catch{ detailsFailed++; } } // #602
+    return ok(envelope({...pickingList(r.orders as any[],details),period:{from,to},truncated:r.truncated,details_fetched:Object.keys(details).length,details_failed:detailsFailed,details_missing_unique_key_orders:detailsMissingKey,undispatched_total:undispatched.length,details_truncated:undispatched.length>(args.max_details??20)},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
 
 
   // ---- v0.0.19 候補165〜170 実用・安全・導入 ----
   const sampleEvenly=(arr:any[],max:number)=>arr.length<=max?arr:Array.from({length:max},(_,i)=>arr[Math.floor(i*arr.length/max)]); // #398 期間全体へ等間隔抽出（新しい順50件の偏り防止）
-  const orderDetailsEarly=async(orders:any[],max=50)=>{const details:Record<string,any>={};let failed=0; // #298 明細が要る集計は明細取得してから集計
-    const targets=orders.filter((o:any)=>o.status!=="cancelled"&&!o.cancelled); for(const o of sampleEvenly(targets,max)){try{const d:any=await pinnedClient().get(`/api/orders/${encodeURIComponent(o.unique_key)}`);details[o.unique_key]=normalizeOrder(d.order??d);}catch{failed++;}} // #383 #398
-    return {details,details_stats:{eligible:targets.length,attempted:Math.min(targets.length,max),fetched:Object.keys(details).length,failed,details_truncated:targets.length>max}};}; // #383
+  const orderDetailsEarly=async(orders:any[],max=50)=>{const details:Record<string,any>=Object.create(null);let failed=0,missingKey=0; // 判定71 "__proto__" キーの詳細を保持する // #298
+    const targets=orders.filter((o:any)=>!isCancelled(o));
+    for(const o of sampleEvenly(targets,max)){ if(!hasUniqueKey(o)){missingKey++;continue;} // #602 欠落キー衝突防止
+      try{const d:any=await pinnedClient().get(`/api/orders/${encodeURIComponent(o.unique_key)}`);details[o.unique_key]=mergeOrderDetail(o,normalizeOrder(d) /* 判定72 wrapper外側（cancelled:true等）も拾う */);}catch{failed++;} }
+    const fetched=Object.keys(details).length; const rep=representedScale(targets,details);
+    return {details,details_stats:{eligible:targets.length,attempted:Math.min(targets.length,max),fetched,failed,missing_unique_key_orders:missingKey,details_truncated:targets.length>max,sampled:targets.length>max||failed>0||missingKey>0||rep.represented<targets.length,represented:rep.represented,estimate_scale:rep.estimate_scale}};};
   const periodOrders=async(days:number)=>{const to=jstToday();const from=addDaysToDateString(to,-(days-1));return {...await fetchOrders(pinnedClient(),from,to),period:{from,to}};};
   server.registerTool("reorder_suggestions",{title:"発注候補（販売速度から推定）",description:"直近の販売速度と現在庫から、欠品が近い商品と発注候補数を推定します。発注はしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(180).optional().describe("対象期間（日数、今日を含む直近30日が既定）。注文取得の範囲です。"),lead_days:z.number().int().min(1).max(60).optional().describe("発注から入荷までのリードタイム（日、既定7日）。")},annotations:readOnly},async(args)=>{try{
     const days=args.days??30;const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(days)]);
     const {details,details_stats}=await orderDetailsEarly(r.orders as any[],50);
-    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
-    return ok(envelope({...reorderSuggestions(items as any[],orders,days,args.lead_days??7),period:r.period,truncated:r.truncated,details_stats,items_scanned:items.length,items_truncated_possible:items.length>=500},{active_profile:pinnedProfile()}));
+    const orders=(r.orders as any[]).map((o:any)=>hasUniqueKey(o)?mergeOrderDetail(o,details[o.unique_key]):o); // #602
+    return ok(envelope({...reorderSuggestions(items as any[],orders,days,args.lead_days??7,details_stats.estimate_scale),period:r.period,truncated:r.truncated,details_stats,items_scanned:items.length,items_truncated_possible:items.length>=500},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("slow_moving_items",{title:"滞留在庫（期間内販売なし）",description:"指定期間に販売が確認できなかった在庫商品を在庫評価額順に返します。値下げ・削除はしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional().describe("対象期間（日数、今日を含む直近90日が既定）。注文取得の範囲です。"),min_stock:z.number().int().min(1).optional().describe("対象とする最小在庫数（個、既定1個。これ以上の在庫商品が対象）。")},annotations:readOnly},async(args)=>{try{
     const days=args.days??90;const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(days)]);
     const {details,details_stats}=await orderDetailsEarly(r.orders as any[],50);
-    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
-    return ok(envelope({...slowMovingItems(items as any[],orders,args.min_stock??1),period:r.period,truncated:r.truncated,details_stats,items_scanned:items.length,items_truncated_possible:items.length>=500},{active_profile:pinnedProfile()}));
+    const orders=(r.orders as any[]).map((o:any)=>hasUniqueKey(o)?mergeOrderDetail(o,details[o.unique_key]):o); // #602
+    return ok(envelope({...slowMovingItems(items as any[],orders,args.min_stock??1,details_stats.sampled),period:r.period,truncated:r.truncated,details_stats,items_scanned:items.length,items_truncated_possible:items.length>=500},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("export_orders_masked",{title:"注文書き出し（個人情報なし）",description:"注文を個人情報なし（注文キー・日時・状態・金額・点数のみ）でJSON/CSV書き出しします。会計・集計用。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(1).max(365).optional().describe("対象期間（日数、今日を含む直近30日が既定）。注文取得の範囲です。"),format:z.enum(["json","csv"]).optional().describe("出力形式。json（既定）またはcsv。")},annotations:readOnly},async(args)=>{try{
     const r=await periodOrders(args.days??30);
@@ -2377,7 +2778,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   }catch(e){return err(e);}});
   server.registerTool("bulk_price_adjust_preview",{title:"一括価格変更プレビュー",description:"全商品へ指定%を適用した場合の新価格をプレビューします。±50%まで、変更額上限あり。価格は変更しません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{percent:z.number().min(-50).max(50).describe("全商品へ適用する価格変更率（%、-50〜50。正=値上げ、負=値下げ）。"),round_to:z.number().int().min(1).max(1000).optional().describe("新価格の丸め単位（円、既定10円単位）。"),max_change_yen:z.number().int().min(1).optional().describe("1商品あたりの価格変更額の上限（円、既定100,000円）。")},annotations:readOnly},async(args)=>{try{
     const items=await fetchItems(pinnedClient(),500);
-    return ok(envelope(bulkPriceAdjustPreview(items as any[],args.percent,args.round_to??10,args.max_change_yen??100000),{active_profile:pinnedProfile()}));
+    return ok(envelope(bulkPriceAdjustPreview(items as any[],args.percent,args.round_to??10,args.max_change_yen??100000),{active_profile:pinnedProfile(),items_scanned:items.length,items_scanned_max:500,items_truncated_possible:items.length>=500})); // #542 走査打ち切り開示
   }catch(e){return err(e);}});
   server.registerTool("item_health_check",{title:"商品ページ健康診断",description:"商品名・価格・説明文・商品コード・画像・公開中在庫0を点検し、直すべき商品をスコア順に返します。自動修正はしません。読み取りのみ。必要なスコープ: items.read。",inputSchema:{max_items:z.number().int().min(1).max(500).optional().describe("走査する商品の最大件数（件、既定500件）。商品数が多いショップでは増やしてください。")},annotations:readOnly},async(args)=>{try{
     const items=await fetchItems(pinnedClient(),args.max_items??500);
@@ -2409,7 +2810,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     const items=await fetchItems(pinnedClient(),args.max_items??500);
     return ok(envelope(variationStockGaps(items as any[]),{active_profile:pinnedProfile(),items_scanned:items.length,items_scanned_max:args.max_items??500,items_truncated_possible:items.length>=(args.max_items??500)}));
   }catch(e){return err(e);}});
-  server.registerTool("safe_write_plan",{title:"安全な書き込み計画",description:"実行したい操作名の一覧から、危険度・必要な環境変数・confirm条件・事前プレビュー手順を返します。何も実行しません。",inputSchema:{operations:z.array(z.string().min(1).max(64)).min(1).max(20).describe("実行したい操作（ツール名）の一覧（1〜20件）。危険度と必要な有効化条件を返します。")},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}},async(args)=>{try{
+  server.registerTool("safe_write_plan",{title:"安全な書き込み計画",description:"実行したい操作名の一覧から、危険度・必要な環境変数・confirm条件・事前プレビュー手順を返します。何も実行しません。必要なスコープ: なし（API呼び出しなし）。",inputSchema:{operations:z.array(z.string().min(1).max(64)).min(1).max(20).describe("実行したい操作（ツール名）の一覧（1〜20件）。危険度と必要な有効化条件を返します。")},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}},async(args)=>{try{
     return ok(envelope(safeWritePlan(args.operations),{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
 
@@ -2432,10 +2833,16 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   }catch(e){return err(e);}});
 
   // ---- v0.0.22 候補195〜200 成果物・計画・シミュレーション ----
-  const orderDetails=async(orders:any[],max=20,undispatchedOldest=false)=>{const details:Record<string,any>={};let failed=0;
-    const targets=undispatchedOldest?orders.filter((o:any)=>!o.dispatched&&!o.delivery?.dispatched_at&&o.status!=="cancelled").sort((a:any,b:any)=>String(a.ordered_at).localeCompare(String(b.ordered_at))):orders.filter((o:any)=>o.status!=="cancelled"&&!o.cancelled); // #383 // #298 未発送は古い順に明細取得
-    for(const o of (undispatchedOldest?targets.slice(0,max):sampleEvenly(targets,max))){try{const d:any=await pinnedClient().get(`/api/orders/${encodeURIComponent(o.unique_key)}`);details[o.unique_key]=normalizeOrder(d.order??d);}catch{failed++;}} // #398
-    return {details,details_stats:{eligible:targets.length,attempted:Math.min(targets.length,max),fetched:Object.keys(details).length,failed,details_truncated:targets.length>max}};};
+  const orderDetails=async(orders:any[],max=20,undispatchedOldest=false)=>{const details:Record<string,any>=Object.create(null);let failed=0,missingKey=0; // 判定71 "__proto__" キーの詳細を保持する
+    // 未発送経路の標本分母（eligible/estimate_scale）はpendingのみ。未知・完了ステータスを混ぜず、
+    // 明細取得対象も未発送（pending）を古い順に優先する。
+    const targets=undispatchedOldest?orders.filter((o:any)=>undispatchedOrderState(o)==="pending").sort((a:any,b:any)=>(parseTimestampMs(a.ordered_at)??parseTimestampMs(a.created_at)??Infinity)-(parseTimestampMs(b.ordered_at)??parseTimestampMs(b.created_at)??Infinity)):orders.filter((o:any)=>!isCancelled(o));
+    for(const o of (undispatchedOldest?targets.slice(0,max):sampleEvenly(targets,max))){ if(!hasUniqueKey(o)){missingKey++;continue;} // #602
+      try{const d:any=await pinnedClient().get(`/api/orders/${encodeURIComponent(o.unique_key)}`);details[o.unique_key]=mergeOrderDetail(o,normalizeOrder(d) /* 判定72 wrapper外側（cancelled:true等）も拾う */);}catch{failed++;} }
+    const fetched=Object.keys(details).length;
+    const rep=representedScale(targets,details);
+    const sampled=targets.length>max||failed>0||missingKey>0||rep.represented<targets.length;
+    return {details,details_stats:{eligible:targets.length,attempted:Math.min(targets.length,max),fetched,failed,missing_unique_key_orders:missingKey,details_truncated:targets.length>max,sampled,represented:rep.represented,estimate_scale:rep.estimate_scale,...(sampled?{estimate_note:"明細は等間隔標本（最大"+max+"件）のため、期間集計は標本分です。母集団換算の目安は estimate_scale 倍です。"}:{})}};};
   server.registerTool("packing_slips_masked",{title:"梱包明細（個人情報なし）",description:"未発送注文の梱包明細を印刷用テキストで生成します。氏名・住所・メールは含みません。発送処理は行いません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(1).max(365).optional().describe("対象期間（日数、今日を含む直近30日が既定）。注文取得の範囲です。")},annotations:readOnly},async(args)=>{try{
     const r=await periodOrders(args.days??30);const {details,details_stats}=await orderDetails(r.orders as any[],50,true);
     return ok(envelope({...packingSlipsMasked(r.orders as any[],details),period:r.period,truncated:r.truncated,details_stats},{active_profile:pinnedProfile()}));
@@ -2447,8 +2854,8 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   server.registerTool("price_change_simulator",{title:"価格変更シミュレーション",description:"価格変更率と需要弾力性の前提から売上影響を試算します。価格は変更しません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{percent:z.number().min(-50).max(50).describe("試算する価格変更率（%、-50〜50。正=値上げ、負=値下げ）。"),elasticity:z.number().min(-5).max(0).optional().describe("需要の価格弾力性の前提（既定-1。価格1%変化に対する需要変化率の倍率、-5〜0）。"),days:z.number().int().min(7).max(365).optional().describe("対象期間（日数、今日を含む直近90日が既定）。注文取得の範囲です。")},annotations:readOnly},async(args)=>{try{
     const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??90)]);
     const {details,details_stats}=await orderDetails(r.orders as any[],50);
-    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
-    return ok(envelope({...priceChangeSimulator(items as any[],orders,args.percent,args.elasticity??-1),period:r.period,truncated:r.truncated,details_stats,items_scanned:items.length,items_truncated_possible:items.length>=500},{active_profile:pinnedProfile()}));
+    const orders=(r.orders as any[]).map((o:any)=>hasUniqueKey(o)?mergeOrderDetail(o,details[o.unique_key]):o); // #602
+    return ok(envelope({...priceChangeSimulator(items as any[],orders,args.percent,args.elasticity??-1,details_stats.estimate_scale),period:r.period,truncated:r.truncated,details_stats,items_scanned:items.length,items_truncated_possible:items.length>=500},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("stock_allocation_plan",{title:"在庫割当計画",description:"未発送注文へ現在庫を古い注文順に割り当てる計画と不足を返します。在庫は変更しません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(1).max(365).optional().describe("対象期間（日数、今日を含む直近30日が既定）。注文取得の範囲です。")},annotations:readOnly},async(args)=>{try{
     const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??30)]);
@@ -2461,12 +2868,12 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   // ---- v0.0.23 候補205〜210 計画・予測 ----
   server.registerTool("operations_calendar_plan",{title:"運営カレンダー案",description:"過去注文の曜日パターンから向こう7日の期待注文数・売上と重点作業案を返します。予定登録はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional().describe("対象期間（日数、今日を含む直近90日が既定）。注文取得の範囲です。")},annotations:readOnly},async(args)=>{try{
     const r=await periodOrders(args.days??90);
-    return ok(envelope({...operationsCalendarPlan(r.orders as any[],jstToday(),args.days??90),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
+    return ok(envelope({...operationsCalendarPlan(r.orders as any[],jstToday(),args.days??90,new Date()),period:r.period,truncated:r.truncated},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("bundle_candidate_plan",{title:"セット販売候補",description:"同時購入の共起からセット販売候補ペアを抽出します。セット作成はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional().describe("対象期間（日数、今日を含む直近90日が既定）。注文取得の範囲です。"),min_count:z.number().int().min(2).max(100).optional().describe("セット候補とする最小の同時購入回数（回、既定2回）。")},annotations:readOnly},async(args)=>{try{
     const r=await periodOrders(args.days??90);const {details,details_stats}=await orderDetails(r.orders as any[],50);
-    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
-    return ok(envelope({...bundleCandidatePlan(orders,args.min_count??2),period:r.period,truncated:r.truncated,details_stats},{active_profile:pinnedProfile()}));
+    const orders=(r.orders as any[]).map((o:any)=>hasUniqueKey(o)?mergeOrderDetail(o,details[o.unique_key]):o); // #602
+    return ok(envelope({...bundleCandidatePlan(orders,args.min_count??2,details_stats.estimate_scale),period:r.period,truncated:r.truncated,details_stats},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("repeat_interval_plan",{title:"リピート間隔・案内時期目安",description:"ハッシュ化IDでリピート購入間隔を集計し次回案内の目安を返します。個人特定・自動送信はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(30).max(365).optional().describe("対象期間（日数、今日を含む直近180日が既定）。注文取得の範囲です。")},annotations:readOnly},async(args)=>{try{
     const r=await periodOrders(args.days??180);
@@ -2475,8 +2882,8 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   server.registerTool("markdown_clearance_plan",{title:"段階値下げ計画案",description:"滞留在庫へ段階値下げスケジュール案を作ります。価格は変更しません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional().describe("対象期間（日数、今日を含む直近90日が既定）。注文取得の範囲です。")},annotations:readOnly},async(args)=>{try{
     const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??90)]);
     const {details,details_stats}=await orderDetails(r.orders as any[],50);
-    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
-    return ok(envelope({...markdownClearancePlan(items as any[],orders,args.days??90),period:r.period,truncated:r.truncated,details_stats,items_scanned:items.length,items_truncated_possible:items.length>=500},{active_profile:pinnedProfile()}));
+    const orders=(r.orders as any[]).map((o:any)=>hasUniqueKey(o)?mergeOrderDetail(o,details[o.unique_key]):o); // #602
+    return ok(envelope({...markdownClearancePlan(items as any[],orders,args.days??90,details_stats.estimate_scale),period:r.period,truncated:r.truncated,details_stats,items_scanned:items.length,items_truncated_possible:items.length>=500},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   practicalItemTool("launch_readiness_checklist","発売準備チェック","非公開商品の不足項目と準備率を返します。自動公開はしません。読み取りのみ。必要なスコープ: items.read。",(i)=>launchReadinessChecklist(i));
   server.registerTool("shipping_capacity_plan",{title:"発送完了見込み予測",description:"未発送量と1日の発送能力から完了見込み日を予測します。発送処理はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{capacity_per_day:z.number().int().min(1).max(10000).describe("1日に発送できる注文件数（件/日）。"),days:z.number().int().min(7).max(365).optional().describe("対象期間（日数、今日を含む直近30日が既定）。注文取得の範囲です。")},annotations:readOnly},async(args)=>{try{
@@ -2497,8 +2904,8 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   server.registerTool("inventory_turnover_plan",{title:"在庫回転・余剰在庫額",description:"回転日数と目標回転日数に対する余剰在庫額を返します。自動削減はしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional().describe("対象期間（日数、今日を含む直近90日が既定）。注文取得の範囲です。"),target_days:z.number().int().min(7).max(365).optional().describe("目標とする在庫回転日数（日、既定60日）。")},annotations:readOnly},async(args)=>{try{
     const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??90)]);
     const {details,details_stats}=await orderDetails(r.orders as any[],50);
-    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
-    return ok(envelope({...inventoryTurnoverPlan(items as any[],orders,args.days??90,args.target_days??60),period:r.period,truncated:r.truncated,details_stats,items_scanned:items.length,items_truncated_possible:items.length>=500},{active_profile:pinnedProfile()}));
+    const orders=(r.orders as any[]).map((o:any)=>hasUniqueKey(o)?mergeOrderDetail(o,details[o.unique_key]):o); // #602
+    return ok(envelope({...inventoryTurnoverPlan(items as any[],orders,args.days??90,args.target_days??60,details_stats.estimate_scale),period:r.period,truncated:r.truncated,details_stats,items_scanned:items.length,items_truncated_possible:items.length>=500},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("cohort_retention_plan",{title:"コホート別リピート率",description:"初回購入月コホートごとのリピート率をハッシュIDのみで集計します。個人特定・自動送信はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(30).max(365).optional().describe("対象期間（日数、今日を含む直近365日が既定）。注文取得の範囲です。")},annotations:readOnly},async(args)=>{try{
     const r=await periodOrders(args.days??365);
@@ -2513,8 +2920,8 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   server.registerTool("demand_forecast_plan",{title:"商品別需要予測",description:"販売速度の推移から向こうの需要と不足数を予測します。自動発注はしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional().describe("対象期間（日数、今日を含む直近90日が既定）。注文取得の範囲です。"),horizon_days:z.number().int().min(7).max(180).optional().describe("需要を予測する先の期間（日数、既定30日）。")},annotations:readOnly},async(args)=>{try{
     const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??90)]);
     const {details,details_stats}=await orderDetails(r.orders as any[],50);
-    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
-    return ok(envelope({...demandForecastPlan(items as any[],orders,args.days??90,args.horizon_days??30),period:r.period,truncated:r.truncated,details_stats,items_scanned:items.length,items_truncated_possible:items.length>=500},{active_profile:pinnedProfile()}));
+    const orders=(r.orders as any[]).map((o:any)=>hasUniqueKey(o)?mergeOrderDetail(o,details[o.unique_key]):o); // #602
+    return ok(envelope({...demandForecastPlan(items as any[],orders,args.days??90,args.horizon_days??30,details_stats.estimate_scale),period:r.period,truncated:r.truncated,details_stats,items_scanned:items.length,items_truncated_possible:items.length>=500},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   practicalItemTool("price_ladder_plan","価格階段設計","既存価格分布から入門・主力・上位の価格階段案を返します。価格変更はしません。読み取りのみ。必要なスコープ: items.read。",(i)=>priceLadderPlan(i));
   server.registerTool("customer_ltv_plan",{title:"顧客LTV目安",description:"ハッシュID単位の累計購入額分布と上位集中度を返します。個人特定・自動送信はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(30).max(365).optional().describe("対象期間（日数、今日を含む直近365日が既定）。注文取得の範囲です。")},annotations:readOnly},async(args)=>{try{
@@ -2524,14 +2931,14 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
   server.registerTool("seasonal_item_plan",{title:"商品別季節性",description:"商品別の月別販売からピーク月と集中度を返します。自動仕入れ・値下げはしません。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(30).max(365).optional().describe("対象期間（日数、今日を含む直近365日が既定）。注文取得の範囲です。")},annotations:readOnly},async(args)=>{try{
     const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??365)]);
     const {details,details_stats}=await orderDetails(r.orders as any[],50);
-    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
-    return ok(envelope({...seasonalItemPlan(items as any[],orders),period:r.period,truncated:r.truncated,details_stats,items_scanned:items.length,items_truncated_possible:items.length>=500},{active_profile:pinnedProfile()}));
+    const orders=(r.orders as any[]).map((o:any)=>hasUniqueKey(o)?mergeOrderDetail(o,details[o.unique_key]):o); // #602
+    return ok(envelope({...seasonalItemPlan(items as any[],orders,details_stats.estimate_scale),period:r.period,truncated:r.truncated,details_stats,items_scanned:items.length,items_truncated_possible:items.length>=500},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("revenue_concentration_plan",{title:"売上集中度・上位依存",description:"商品別売上の上位集中度を返します。品揃え判断は人間が行います。読み取りのみ。必要なスコープ: items.read / orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional().describe("対象期間（日数、今日を含む直近90日が既定）。注文取得の範囲です。")},annotations:readOnly},async(args)=>{try{
     const [items,r]=await Promise.all([fetchItems(pinnedClient(),500),periodOrders(args.days??90)]);
     const {details,details_stats}=await orderDetails(r.orders as any[],50);
-    const orders=(r.orders as any[]).map((o:any)=>details[o.unique_key]??o);
-    return ok(envelope({...revenueConcentrationPlan(items as any[],orders),period:r.period,truncated:r.truncated,details_stats,items_scanned:items.length,items_truncated_possible:items.length>=500},{active_profile:pinnedProfile()}));
+    const orders=(r.orders as any[]).map((o:any)=>hasUniqueKey(o)?mergeOrderDetail(o,details[o.unique_key]):o); // #602
+    return ok(envelope({...revenueConcentrationPlan(items as any[],orders,details_stats.estimate_scale),period:r.period,truncated:r.truncated,details_stats,items_scanned:items.length,items_truncated_possible:items.length>=500},{active_profile:pinnedProfile()}));
   }catch(e){return err(e);}});
   server.registerTool("fulfillment_sla_plan",{title:"発送SLA実測",description:"注文から発送までの所要日数分布とSLA超過割合を返します。発送処理はしません。読み取りのみ。必要なスコープ: orders.read。",inputSchema:{days:z.number().int().min(7).max(365).optional().describe("対象期間（日数、今日を含む直近90日が既定）。注文取得の範囲です。"),sla_days:z.number().int().min(1).max(30).optional().describe("発送SLAの上限日数（日、既定3日。注文から発送までがこれを超えると超過）。")},annotations:readOnly},async(args)=>{try{
     const r=await periodOrders(args.days??90);
@@ -2543,14 +2950,14 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     // #85: Resourcesにもマスキング（メール完全非表示）と
     // インジェクション防御を適用する（ツール出力と同じ扱い）。
     const guarded = guardOutput(maskPii ? maskPiiDeep(data) : hideEmailFields(maskPersonalInfo(data)));
-    let out: unknown = guarded.value;
+    let out: unknown = stripSpoofedNotice(guarded.value); // 判定67/68 Resources側も偽装を素通ししない
     if (guarded.findings.length > 0) {
       const notice = { warning: INJECTION_WARNING, findings: guarded.findings };
       out = out !== null && typeof out === "object" && !Array.isArray(out)
-        ? { ...(out as Record<string, unknown>), __security_notice: notice }
-        : { data: out, __security_notice: notice };
+        ? { __security_notice: notice, ...(out as Record<string, unknown>) } // 判定74 切り詰めで警告が消えないよう先頭
+        : { __security_notice: notice, data: out };
     }
-    return { contents: [{ uri, mimeType: "application/json", text: capResultText(JSON.stringify(out), parseMaxResultChars(process.env.BASE_MCP_MAX_RESULT_CHARS)) }] }; // #370 Resourcesも上限
+    return { contents: [{ uri, mimeType: "application/json", text: capResultText(JSON.stringify(out), safeMaxChars()) }] }; // #370 Resourcesも上限
   };
   server.registerResource("shop", "base://shop", {
     title: "ショップ情報",
@@ -2590,7 +2997,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     mimeType: "application/json",
   }, async (uri, variables) => {
     const itemId = String(variables.item_id ?? "");
-    if (!/^\d+$/.test(itemId)) throw new Error(`item_id が不正です: "${itemId}"。数字の商品IDを指定してください。`);
+    if (!/^\d{1,18}$/.test(itemId)) throw new Error("item_id が不正です。数字の商品ID（18桁以内）を指定してください。"); // #546 値の埋め込みなし・桁上限
     const item = await pinnedClient().get(`/api/items/${itemId}`, {}, { noCache: true });
     return resourceJson(uri.href, {
       resource: `base://items/${itemId}`, active_profile: pinnedProfile(), mock_mode: mockMode,

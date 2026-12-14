@@ -12,7 +12,7 @@ describe("v0.0.34 候補319-330", () => {
   it("319 予算予約・__bulkN漏れなし", () => {
     expect(server).toContain("reservedBulkN");
     expect(server).not.toContain("__bulkN =");
-    expect(server).toContain('"shipping_lines"');
+    expect(server).toContain("shipping_lines"); // #701 予算換算からは除外
   });
   it("320 adjust_stock再照合はキャッシュバイパス", () => {
     expect(server).toContain("fetchItemRec(args.item_id,true)");

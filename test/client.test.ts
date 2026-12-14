@@ -95,6 +95,6 @@ describe("analysis", () => {
 
   it("findLowStock は種類なし商品の本体在庫を見る", () => {
     const low = findLowStock([{ id: 1, name: "本", stock: 0, variations: [] }], 5);
-    expect(low).toEqual([{ item_id: 1, item_name: "本", variation_name: null, stock: 0, visible: true }]);
+    expect(low).toEqual([{ item_id: 1, item_name: "本", variation_name: null, stock: 0, visible: null }]); // #477 不明はnull
   });
 });

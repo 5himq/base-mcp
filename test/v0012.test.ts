@@ -401,7 +401,7 @@ describe("#93〜#100 スクリプトとドキュメント", () => {
   it("#94 dist起動で--version、未知引数はエラー終了", () => {
     const v = spawnSync(process.execPath, ["dist/index.js", "--version"], { cwd: root, encoding: "utf8" });
     expect(v.status).toBe(0);
-    expect(v.stdout.trim()).toBe("base-mcp-jp 0.0.40");
+    expect(v.stdout.trim()).toBe("base-mcp-jp 0.0.75");
     const bad = spawnSync(process.execPath, ["dist/index.js", "--unknown-flag"], { cwd: root, encoding: "utf8" });
     expect(bad.status).toBe(1);
     expect(bad.stderr).toContain("未知のCLI引数");
@@ -415,15 +415,15 @@ describe("#93〜#100 スクリプトとドキュメント", () => {
 
   it("#97/#99/#100 版数・SECURITY/CONTRIBUTING・server.json", () => {
     const pkg = JSON.parse(readFileSync(`${root}package.json`, "utf8"));
-    expect(pkg.version).toBe("0.0.40");
+    expect(pkg.version).toBe("0.0.75");
     expect(existsSync(`${root}SECURITY.md`)).toBe(true);
     expect(existsSync(`${root}CONTRIBUTING.md`)).toBe(true);
     const serverJson = JSON.parse(readFileSync(`${root}server.json`, "utf8"));
-    expect(serverJson.version).toBe("0.0.40");
+    expect(serverJson.version).toBe("0.0.75");
     expect(serverJson.description.length).toBeLessThanOrEqual(100);
     expect(serverJson.websiteUrl).toContain("github.io");
     const envNames = serverJson.packages[0].environmentVariables.map((e: { name: string }) => e.name);
-    for (const name of ["BASE_ACCESS_TOKEN", "BASE_MCP_MOCK", "BASE_MCP_UNMASK", "BASE_MCP_PROFILES", "BASE_API_BASE_URL"]) {
+    for (const name of ["BASE_ACCESS_TOKEN", "BASE_ACCESS_TOKEN_FILE", "BASE_MCP_READONLY"]) { // #711 最小集合
       expect(envNames).toContain(name);
     }
   });

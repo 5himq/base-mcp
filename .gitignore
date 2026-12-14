@@ -1,5 +1,94 @@
 node_modules/
 dist/
 .env
+.env.*
+*.env
+# base.env.local のような接頭辞付き派生も秘密ファイルとして除外する（判定70）
+*.env.*
+!.env.example
 *.log
 *.tgz
+*.mcpb
+coverage/
+*.jsonl
+*.anchor
+*.lock
+.npmrc
+credentials*
+*.pem
+*.key
+*.anchor.tmp*
+.DS_Store
+# MCPクライアント設定（トークンを含み得るためリポジトリへ入れない）
+.cursor/mcp.json
+.vscode/mcp.json
+.mcp.json
+claude_desktop_config.json
+cline_mcp_settings.json
+.codex/config.toml
+.gemini/settings.json
+mcp_config.json
+# direnv用（トークンを含み得るため判定69で追加）
+.envrc
+
+# 判定73: 証明書・鍵束・SSH鍵・認証ファイルとOG画像生成の一時ファイル
+*.p12
+*.pfx
+*.keystore
+id_rsa*
+id_ed25519*
+id_ecdsa*
+id_dsa*
+.netrc
+auth.json
+.og-image-*.tmp.png
+
+# 判定76: 証明書・鍵束・認証ディレクトリの追加分
+*.crt
+*.cer
+*.der
+*.jks
+*.kdbx
+.aws/
+.ssh/
+.gnupg/
+
+# 判定77 #1645: 素のmcp.jsonと階層非依存のクライアント設定
+mcp.json
+**/mcp.json
+**/.cursor/mcp.json
+**/.vscode/mcp.json
+**/.mcp.json
+**/claude_desktop_config.json
+**/cline_mcp_settings.json
+**/.codex/config.toml
+**/.gemini/settings.json
+**/mcp_config.json
+
+# 判定78: secrets系認証情報と大文字小文字違い（AUTH.JSON・.ENV等）。
+# ignoreパターンは大小文字を区別するため、ブラケット表記で両対応にする。
+[Ss]ecrets.json
+[Ss]ecret.json
+[Ss]ecrets.yml
+[Ss]ecrets.yaml
+[Tt]oken.json
+[Tt]okens.json
+*.ppk
+*.[Pp][Ee][Mm]
+*.[Kk][Ee][Yy]
+*.[Pp]12
+*.[Pp][Ff][Xx]
+*.[Cc][Rr][Tt]
+*.[Cc][Ee][Rr]
+*.[Dd][Ee][Rr]
+*.[Jj][Kk][Ss]
+*.[Kk][Dd][Bb][Xx]
+[Aa]uth.json
+[Cc]redentials*
+.[Ee][Nn][Vv]
+.[Ee][Nn][Vv].*
+*.[Ee][Nn][Vv]
+*.[Ee][Nn][Vv].*
+[Mm][Cc][Pp].json
+**/[Mm][Cc][Pp].json
+!.env.example

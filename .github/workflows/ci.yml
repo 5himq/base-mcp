@@ -1,13 +1,171 @@
 name: CI
-on: [push, pull_request]
+# 権限は読み取りのみ（公開・書き込みはCIから行わない）
+permissions:
+  contents: read
+# actions の固定方針: メジャータグ（@v7等）で固定し、@main等の
+# 移動する参照は使わない。更新時は上流のリリースを確認して全ジョブの
+# タグをそろえて上げ、CIの全ジョブ合格を確認する。SHA固定へ移す場合は
+# 上流で実在を確認したSHAだけを使い、推測で書かない。
+on:
+  # pushはmainだけ（判定78）: PRブランチへのpushとpull_requestで
+  # 同じコミットを二重実行しない。ブランチの検証はPRで行う。
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # 公式API仕様の追随確認（外部取得のためPRの必須ゲートにはしない）
+    - cron: "0 0 * * 1"
+# 同じrefへの連続push/PR更新では古い実行を止め、最新だけを検証する。
+# schedule／workflow_dispatch（api-specの失敗通知Issue起票を含む）は
+# push/PRとは別グループで直列化し、pushに打ち切られたり、scheduleと
+# 手動実行が並行して通知Issueを二重起票したりしないようにする（判定67）。
+concurrency:
+  # グループ名は明示する（判定74 #1527）: push/PRはイベント名＋refで分け、
+  # schedule／workflow_dispatchは api-spec 専用グループに直列化する。
+  group: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'base-mcp-jp-ci-api-spec' || format('base-mcp-jp-ci-{0}-{1}', github.event_name, github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
 jobs:
   test:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v7
         with: {node-version: 22}
-      - run: npm ci
+      # 判定76: 依存の install script をCIで実行しない（esbuild等の
+      # プラットフォームバイナリは optionalDependencies で入るため、
+      # build/test はスクリプト無しで成立することを実測済み）。
+      - run: npm ci --ignore-scripts
       - run: npm run build
-      - run: npm test
+      - run: npm run typecheck
+      # build済み成果物でテストする（npm testのpretest再ビルドを避ける。判定67）
+      - run: npm run test:prebuilt
       - run: npm run check-docs
+  distribution:
+    # 配布物の検証（#644）: npm tarball・レジストリ用server.json・
+    # 定期レポートdry-run・設定生成スモーク。公開操作は行わない。
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v7
+        with: {node-version: 22}
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      # 上のbuild成果物を再利用する（check-packのprepack・pack:mcpbの
+      # 再ビルドで同じdistを3回作らない。判定67）
+      - name: npm pack dry-run（同梱物の必須・余分混入をアサート #708/#791）
+        run: npm run check-pack:prebuilt
+      - name: .mcpb実パック検証（#708）
+        run: npm run pack:mcpb:prebuilt
+      - name: server.json検証（レジストリ配布条件）
+        run: node scripts/check-server-json.mjs
+      - name: 配布物実行スモーク（tarball両bin・.mcpb展開実行、ネットワーク不使用。判定72）
+        run: npm run check-distribution-smoke
+      - name: daily-report dry-run / help / version
+        run: |
+          node scripts/daily-report.mjs --dry-run
+          node scripts/daily-report.mjs --help
+          node scripts/daily-report.mjs --version
+      - name: print-config スモーク（全クライアント・読み取り専用既定）
+        run: |
+          for c in claude-desktop cursor vscode generic codex gemini-cli cline windsurf; do
+            node dist/index.js --print-config="$c" > "/tmp/print-config-$c.json"
+            grep -q -- '--readonly' "/tmp/print-config-$c.json"
+            # 判定76: 文字列の存在だけでなくJSONとしてパースし、
+            # 起動コマンド・引数・トークンenvの形まで照合する。
+            # 判定77 #1644: args/env/トップレベルキーを明示集合ちょうどで
+            # 照合する（--mockや有効化envの混入を不合格にする）。
+            node -e 'const fs=require("fs");const [file,client]=process.argv.slice(1);const d=JSON.parse(fs.readFileSync(file,"utf8"));const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);const keys=(o)=>Object.keys(o||{}).sort();const top=client==="codex"?["_note","config_toml","mcpServers"]:client==="vscode"?["_note","servers"]:["_note","mcpServers"];if(!eq(keys(d),[...top].sort()))process.exit(1);const s=(d.mcpServers||d.servers||{}).base;const skeys=client==="vscode"?["args","command","env","type"]:["args","command","env"];if(!s||!eq(keys(s),skeys)||s.command!=="npx"||(client==="vscode"&&s.type!=="stdio")||!eq(s.args,["-y","--ignore-scripts","base-mcp-jp","--readonly"])||!eq(keys(s.env),["BASE_ACCESS_TOKEN"])||typeof s.env.BASE_ACCESS_TOKEN!=="string"||!s.env.BASE_ACCESS_TOKEN)process.exit(1);if(client==="codex"&&d.config_toml!=="[mcp_servers.base]\ncommand = \"npx\"\nargs = [\"-y\",\"--ignore-scripts\",\"base-mcp-jp\",\"--readonly\"]\n\n[mcp_servers.base.env]\nBASE_ACCESS_TOKEN = \"ここに発行したトークン\"\n")process.exit(1);' "/tmp/print-config-$c.json" "$c"
+          done
+      - name: 実API統合テストの導線確認（トークンなしではSKIPで正常終了）
+        run: node scripts/integration-test.mjs
+  dev-node-floor:
+    # 開発用Node下限（.nvmrcの値）でもbuild・型検査・テストが通ること
+    # （判定78。22系最新だけでは下限での破損を検出できない）。
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v7
+        with: {node-version-file: .nvmrc}
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm run test:prebuilt
+  runtime-node20:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v7
+        with: {node-version: 22}
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      # Node 20は20系最新で検証する（20.0.0ちょうどの下限ではない）。
+      # 検証範囲は実行時スモークとtarball導入までで、build・テストは
+      # 開発用Node（22.12以上等）の範囲（判定74 #1526）。
+      - uses: actions/setup-node@v7
+        with: {node-version: 20}
+      - run: node dist/index.js --version
+      - run: node dist/index.js --self-test
+      - run: node scripts/daily-report.mjs --dry-run
+      - name: Node 20でtarballを導入してbinを実行（導入検証）
+        run: |
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/node20-install"
+          npm install --prefix "$RUNNER_TEMP/node20-install" --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP"/base-mcp-jp-*.tgz
+          "$RUNNER_TEMP/node20-install/node_modules/.bin/base-mcp-jp" --version
+          "$RUNNER_TEMP/node20-install/node_modules/.bin/base-mcp-jp" --self-test
+          # 判定75 #1561: 定期レポートbinも導入形（.binシム＋shebang）で
+          # Node 20実行を確認する（リポジトリ内スクリプトのdry-runだけでは
+          # 導入後のbin到達性を確認できない）。
+          "$RUNNER_TEMP/node20-install/node_modules/.bin/base-mcp-jp-daily-report" --version
+          "$RUNNER_TEMP/node20-install/node_modules/.bin/base-mcp-jp-daily-report" --dry-run
+  api-spec:
+    # 公式リファレンス取得を伴うため、週次と手動実行だけ（PRゲートにしない）。
+    # 差分があれば失敗し、実装と docs/api-coverage.md の更新を促す。
+    # 検出範囲はメソッド／パスの増減のみ（パラメータ・レスポンス項目・
+    # スコープの変更は検出できない）。失敗時は通知Issueを起票／追記する
+    # （判定64 #1098。書き込み権限はこのジョブの issues だけに限定する）。
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v7
+        with: {node-version: 22}
+      - id: api-spec-check
+        run: node scripts/check-api-spec.mjs
+      # checkout/setup-node等の基盤失敗では「仕様確認が失敗」と誤通知しない。
+      # 仕様確認ステップ自体の失敗のときだけ通知する（判定67）。
+      - name: 失敗をIssueへ通知（既存の通知Issueがあれば追記、無ければ起票）
+        if: failure() && steps.api-spec-check.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="[api-spec] 公式API仕様の追随確認が失敗しています"
+          body="週次 api-spec チェックが失敗しました。実行ログ: ${RUN_URL}
+          検出範囲はメソッド／パスの増減のみです。差分があれば実装と docs/api-coverage.md を更新し、取得失敗なら公式リファレンスの状態を確認してください。解消したらこのIssueを閉じてください。"
+          # タイトル検索で絞ってから完全一致で確定する（全件列挙の上限で
+          # 既存Issueを見落として重複起票しない。判定72）
+          existing="$(gh issue list --state open --search "\"${title}\" in:title" --limit 100 --json number,title --jq "[.[] | select(.title == \"${title}\")] | .[0].number // empty")"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

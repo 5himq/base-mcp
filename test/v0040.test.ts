@@ -18,7 +18,7 @@ describe("v0.0.40 候補384-401",()=>{
   expect(r.items.find((x:any)=>x.item_id===1)?.sold_in_period).toBe(30);});
  it("394 存在しない種類は不足",()=>{const r:any=stockAllocationPlan(
   [{id:1,name:"A",stock:10,variations:[{name:"赤",stock:10}]}],
-  [{unique_key:"a",ordered_at:"2026-01-01",items:[{item_id:1,quantity:5,variation_name:"青"}]}],{});
+  [{unique_key:"a",status:"ordered",ordered_at:"2026-01-01",items:[{item_id:1,quantity:5,variation_name:"青"}]}],{});
   expect(r.allocations[0].allocated).toBe(0);expect(r.allocations[0].shortage).toBe(5);});
  it("395 四分位",()=>{const r:any=priceDistribution([100,200,300,400].map((p,i)=>({id:i+1,name:"x",price:p,stock:1,visible:true})) as any);
   expect(r.p25).toBe(100);expect(r.p75).toBe(300);});

@@ -8,6 +8,6 @@ describe("v0.21",()=>{
  it("empty categories",()=>expect(emptyCategories([{id:1,name:"x"},{id:2,name:"y"}],items).count).toBe(1));
  it("variation spread",()=>expect(variationPriceSpread(items,3).items[0].ratio).toBe(10));
  it("hidden with stock",()=>expect(hiddenWithStock(items).total_stock_value).toBe(2000));
- it("dispatch checklist has no pii",()=>{const r=dispatchChecklist([{unique_key:"K1",total:100,customer_name:"秘密"}]);
+ it("dispatch checklist has no pii",()=>{const r=dispatchChecklist([{unique_key:"K1",status:"ordered",total:100,customer_name:"秘密"}]);
    expect(r.count).toBe(1);expect(JSON.stringify(r)).not.toContain("秘密");});
 });

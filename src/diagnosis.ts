@@ -39,6 +39,8 @@ export interface SetupConfigSnapshot {
   webhookConfigured: boolean;
   multiShopAliasCount: number;
   multiShopMissingTokenCount: number;
+  /** 同一トークン値を共有するプロファイル名の組（#585、値なし）。 */
+  duplicateTokenProfileGroups?: string[][];
 }
 
 export interface SetupFinding {
@@ -74,6 +76,7 @@ export interface SetupDiagnosis {
     webhook_configured: boolean;
     multi_shop_alias_count: number;
     multi_shop_missing_token_count: number;
+    duplicate_token_profiles: string[][];
   };
   findings: SetupFinding[];
   next_steps: string[];
@@ -205,6 +208,14 @@ export function buildSetupDiagnosis(
       next_action: "発送作業など必要なときだけ有効化してください。",
     });
   }
+  for (const group of config.duplicateTokenProfileGroups ?? []) { // #585
+    findings.push({
+      level: "warn",
+      code: "duplicate_token_profiles",
+      message: `プロファイル ${group.join(" / ")} が同一のトークン値を共有しています（同じショップとして二重計上・誤ラベルの原因になります。値は表示しません）。`,
+      next_action: "店舗ごとに別のトークンを設定するか、不要なプロファイル定義を外してください。",
+    });
+  }
   if (config.multiShopMissingTokenCount > 0) {
     findings.push({
       level: "error",
@@ -247,6 +258,7 @@ export function buildSetupDiagnosis(
       webhook_configured: config.webhookConfigured,
       multi_shop_alias_count: config.multiShopAliasCount,
       multi_shop_missing_token_count: config.multiShopMissingTokenCount,
+      duplicate_token_profiles: config.duplicateTokenProfileGroups ?? [],
     },
     findings,
     next_steps: nextSteps,

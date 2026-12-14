@@ -1,0 +1,4 @@
+# GitHub Pagesのプロジェクト配下のため、このrobots.txtはドメインルートではなく
+# 主要クローラには読まれません（#707）。Sitemap宣言もここでは効かないため置きません。
+User-agent: *
+Allow: /

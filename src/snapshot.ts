@@ -29,6 +29,89 @@ function base(tool: string, target: string, before: unknown): Omit<Snapshot, "un
 
 type Rec = Record<string, unknown>;
 
+/** 判定75: undo_tool_callの引数が対応ツールの入力制約を満たすか検証する。
+ * 満たさない場合（item_idなし・price:null・count:-3・カテゴリ名50文字等）は
+ * 理由を返し、呼び出し側で undoable:false に倒す（実行できない戻し手順を
+ * 実行可能と偽らない）。制約は server.ts の inputSchema と揃える。 */
+function undoArgsProblem(tool: string, args: Rec): string | null {
+  const id = (k: string) => Number.isInteger(args[k]) && (args[k] as number) >= 1;
+  const str = (k: string, min: number, max: number) => typeof args[k] === "string" && (args[k] as string).length >= min && (args[k] as string).length <= max;
+  const ident = (k: string) => args[k] === null || (str(k, 0, 50) && /^[a-zA-Z0-9_-]*$/.test(args[k] as string));
+  const unknownKeys = (allowed: string[]) => Object.keys(args).filter((k) => !allowed.includes(k));
+  switch (tool) {
+    case "update_item": {
+      if (!id("item_id")) return "item_idが不足または不正です";
+      const bad = unknownKeys(["item_id", "name", "detail", "identifier", "price", "quantity_limit"]);
+      if (bad.length) return `対応していない項目があります（${bad.join(", ")}）`;
+      if (Object.keys(args).length < 2) return "戻す変更項目がありません";
+      if ("name" in args && !str("name", 1, 255)) return "nameは1〜255文字の文字列が必要です";
+      if ("detail" in args && !(args.detail === null || str("detail", 0, 65535))) return "detailは65535文字以内の文字列またはnullが必要です";
+      if ("identifier" in args && !ident("identifier")) return "identifierの形式が不正です";
+      if ("price" in args && !(Number.isInteger(args.price) && (args.price as number) >= 50 && (args.price as number) <= 100_000_000)) return "priceは50〜100000000の整数が必要です";
+      if ("quantity_limit" in args && !(args.quantity_limit === null || (Number.isInteger(args.quantity_limit) && (args.quantity_limit as number) >= 1 && (args.quantity_limit as number) <= 100))) return "quantity_limitは1〜100の整数またはnullが必要です";
+      return null;
+    }
+    case "update_stock": {
+      if (!id("item_id")) return "item_idが不足または不正です";
+      if (!(Number.isInteger(args.count) && (args.count as number) >= 0 && (args.count as number) <= 100_000)) return "countは0〜100000の整数が必要です";
+      if ("variation_id" in args && !id("variation_id")) return "variation_idが不正です";
+      return null;
+    }
+    case "update_category": {
+      if (!id("category_id")) return "category_idが不足または不正です";
+      if (!str("name", 1, 30)) return "カテゴリ名は1〜30文字の文字列が必要です";
+      return null;
+    }
+    case "update_variation": {
+      if (!id("item_id")) return "item_idが不足または不正です";
+      if (!id("variation_id")) return "variation_idが不足または不正です";
+      const bad = unknownKeys(["item_id", "variation_id", "name", "identifier", "barcode"]);
+      if (bad.length) return `対応していない項目があります（${bad.join(", ")}）`;
+      if (Object.keys(args).length < 3) return "戻す変更項目がありません";
+      if ("name" in args && !str("name", 1, 255)) return "nameは1〜255文字の文字列が必要です";
+      if ("identifier" in args && !ident("identifier")) return "identifierの形式が不正です";
+      if ("barcode" in args && !ident("barcode")) return "barcodeの形式が不正です";
+      return null;
+    }
+    case "reorder_variations":
+    case "reorder_item_images": {
+      if (!id("item_id")) return "item_idが不足または不正です";
+      const key = tool === "reorder_variations" ? "variation_ids" : "image_ids";
+      const max = tool === "reorder_variations" ? 1000 : 20;
+      const ids = args[key];
+      if (!Array.isArray(ids) || ids.length < 1 || ids.length > max || !ids.every((x) => Number.isInteger(x) && (x as number) >= 0)) return `${key}は1〜${max}件の整数ID配列が必要です`;
+      if (new Set(ids).size !== ids.length) return `${key}に重複があります`;
+      return null;
+    }
+    case "remove_item_from_category": {
+      if (!id("category_id")) return "category_idが不足または不正です";
+      if (!id("item_id")) return "item_idが不足または不正です";
+      return null;
+    }
+    default:
+      // delete_item/delete_category/delete_variation/delete_item_image/
+      // reorder_item/reorder_category等は作成・移動後のIDや移動先が
+      // snapshotだけでは決まらないため、引数なしでは実行できない。
+      return `${tool}の実行に必要な引数（対象ID等）が不足しています`;
+  }
+}
+
+/** undoableなのに実行不能なundo_tool_callを持つsnapshotを undoable:false に倒す。 */
+function withValidatedUndo(snap: Snapshot): Snapshot {
+  if (!snap.undoable || !snap.undo_tool_call) return snap;
+  const problem = undoArgsProblem(snap.undo_tool_call.tool, snap.undo_tool_call.arguments);
+  if (!problem) return snap;
+  return {
+    ...snap,
+    undoable: false,
+    undo_tool_call: null,
+    undo_instructions: [
+      `undoable:false: 自動実行できるundo引数を作れません（${problem}）。snapshot.beforeを確認し、手動で戻してください。`,
+      ...snap.undo_instructions,
+    ],
+  };
+}
+
 /** 商品編集（update_item）のスナップショット。変更項目の現在値だけを残す。 */
 export function itemUpdateSnapshot(item: Rec, itemId: number, payload: Rec): Snapshot {
   const before: Rec = { item_id: itemId, title: item.title ?? item.name ?? null };
@@ -45,12 +128,12 @@ export function itemUpdateSnapshot(item: Rec, itemId: number, payload: Rec): Sna
   if (payload.price !== undefined) {
     notes.push("注意: 価格を戻しても、価格変更時に解除されたセール割引は復元されません。");
   }
-  return {
+  return withValidatedUndo({
     ...base("update_item", String(itemId), before),
     undoable: true,
     undo_instructions: notes,
     undo_tool_call: { tool: "update_item", arguments: undoArgs },
-  };
+  });
 }
 
 /** 在庫設定（update_stock / bulk_update_stock）のスナップショット。 */
@@ -66,7 +149,7 @@ export function stockSnapshot(item: Rec, itemId: number, variationId: number | u
   }
   const undoArgs: Rec = { item_id: itemId, count: beforeStock };
   if (variationId !== undefined) undoArgs.variation_id = variationId;
-  return {
+  return withValidatedUndo({
     ...base("update_stock", variationId !== undefined ? `${itemId}:${variationId}` : String(itemId), {
       item_id: itemId,
       title: item.title ?? item.name ?? null,
@@ -80,12 +163,12 @@ export function stockSnapshot(item: Rec, itemId: number, variationId: number | u
         : "変更前の在庫数を取得できなかったため、自動の戻し手順は作れません。list_items / get_item で現在在庫を確認してから手動で設定し直してください。",
     ],
     undo_tool_call: typeof beforeStock === "number" ? { tool: "update_stock", arguments: undoArgs } : null,
-  };
+  });
 }
 
 /** カテゴリ名変更（update_category）のスナップショット。 */
 export function categorySnapshot(category: Rec, categoryId: number): Snapshot {
-  return {
+  return withValidatedUndo({
     ...base("update_category", String(categoryId), { category_id: categoryId, name: category.name ?? null }),
     undoable: typeof category.name === "string",
     undo_instructions: ["戻す場合は undo_tool_call の引数で update_category を dry-run → confirm=true の順に実行してください。"],
@@ -93,7 +176,7 @@ export function categorySnapshot(category: Rec, categoryId: number): Snapshot {
       typeof category.name === "string"
         ? { tool: "update_category", arguments: { category_id: categoryId, name: category.name } }
         : null,
-  };
+  });
 }
 
 /** 種類編集（update_variation）のスナップショット。 */
@@ -104,12 +187,12 @@ export function variationSnapshot(variation: Rec, itemId: number, variationId: n
     before[key] = variation[key] ?? null;
     undoArgs[key] = before[key];
   }
-  return {
+  return withValidatedUndo({
     ...base("update_variation", `${itemId}:${variationId}`, before),
     undoable: true,
     undo_instructions: ["戻す場合は undo_tool_call の引数で update_variation を dry-run → confirm=true の順に実行してください。"],
     undo_tool_call: { tool: "update_variation", arguments: undoArgs },
-  };
+  });
 }
 
 /** 並び替え（reorder_variations / reorder_item_images）のスナップショット。 */
@@ -119,7 +202,7 @@ export function reorderSnapshot(
   beforeIds: number[],
 ): Snapshot {
   const key = tool === "reorder_variations" ? "variation_ids" : "image_ids";
-  return {
+  return withValidatedUndo({
     ...base(tool, String(itemId), { item_id: itemId, [key]: beforeIds }),
     undoable: beforeIds.length > 0,
     undo_instructions: [
@@ -128,7 +211,7 @@ export function reorderSnapshot(
         : "変更前の並び順を取得できなかったため、自動の戻し手順は作れません。",
     ],
     undo_tool_call: beforeIds.length > 0 ? { tool, arguments: { item_id: itemId, [key]: beforeIds } } : null,
-  };
+  });
 }
 
 /** ショップメモ（set_shop_memo）のスナップショット。#321: 本文は返さず長さのみ（個人情報漏出防止）。 */
@@ -145,7 +228,7 @@ export function shopMemoSnapshot(uniqueKey: string, beforeText: string | null): 
 
 /** カテゴリへの商品追加（add_item_to_category）のスナップショット。 */
 export function categoryMembershipSnapshot(categoryId: number, itemId: number, wasMember: boolean): Snapshot {
-  return {
+  return withValidatedUndo({
     ...base("add_item_to_category", `${categoryId}:${itemId}`, {
       category_id: categoryId,
       item_id: itemId,
@@ -160,17 +243,17 @@ export function categoryMembershipSnapshot(categoryId: number, itemId: number, w
     undo_tool_call: wasMember
       ? null
       : { tool: "remove_item_from_category", arguments: { category_id: categoryId, item_id: itemId } },
-  };
+  });
 }
 
 /** 作成系（下書き・カテゴリ・種類・画像追加）のスナップショット。 */
 export function creationSnapshot(tool: string, target: string, before: unknown, undoTool: string | null, note: string): Snapshot {
-  return {
+  return withValidatedUndo({
     ...base(tool, target, before),
     undoable: undoTool !== null,
     undo_instructions: [note],
     undo_tool_call: undoTool ? { tool: undoTool, arguments: {} } : null,
-  };
+  });
 }
 
 /**
