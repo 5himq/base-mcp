@@ -1,5 +1,10 @@
 # base-mcp-jp — BASEショップをAIに日本語で頼める道具
 
+[![npm](https://img.shields.io/npm/v/base-mcp-jp)](https://www.npmjs.com/package/base-mcp-jp)
+[![CI](https://github.com/5himq/base-mcp-jp/actions/workflows/ci.yml/badge.svg)](https://github.com/5himq/base-mcp-jp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Node.js 20+](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org/)
+
 **v0.0.75・138ツール＋Prompts最大8件＋Resources最大3件＋テンプレート1件／npm公開済み／無料（MIT）**
 
 管理画面を開いて、未発送を数えて、在庫を目で追って、売上を電卓で足す。その作業を、AIに日本語で一言頼むだけに変える道具です。
@@ -13,6 +18,21 @@ BASEのショップ運営を、**MCPに対応したAIならどれでも**、日�
 1. **公式APIを全部入りで、しかもその先まで**：BASE公式APIの37エンドポイントを37件すべて実装したうえで、APIには無い「売上集計・未発送の滞留チェック・商品ページの健康診断・発注候補・価格試算」といった運営の実務をローカル計算で補い、全138ツールにしました。朝の確認は `shop_overview` 1回で、ショップ・在庫僅少・未発送・直近売上がまとめて返ります。
 2. **怖くない設計が既定**：推奨設定（`--readonly`）では書き込み用ツール自体を出しません。付けない場合も、書き込みは明示的に有効化するまで実行されません。購入者の氏名・住所・電話・メールは既定で伏せて返します。削除・公開切替・発送・キャンセルは既定で無効で、有効化しても対象IDの再入力と確認がそろわないと動きません。「AIが勝手に消したり公開したりしないか」という一番の心配に、既定値で答えています。
 3. **導入の前提が明確**：必要なのはBASEのショップ、MCPに対応したAI、Node.js 20以上、Personal Access Tokenです。OAuthアプリ申請は不要で、設定を生成して既存設定へ追加すれば使えます（生成結果の `_note` 除去・トークン置換・既存設定へのマージ・バックアップ推奨。クライアントにより設定形式が異なる場合があります）。このサーバーがトークンを送る先はBASE APIのoriginだけです（開発用のlocalhostモック上書きを除く）。ただし設定ファイルには平文で保存され、AIクライアント側の同期や外部実行環境で動かす場合は保管先もその環境になります。また、AIが読んだ商品・注文の要約は、利用するAIサービスへ渡ります。購入者情報は既定で伏せますが、AIサービスのデータ取扱いも確認してください。トークンなしで試せるモックモードもあります。
+
+**実測済みです。** 公式APIの全37エンドポイントを実装し、うち29件は実トークンで実ショップに対して正常応答を確認済みです（書き込み・削除を含む。残り8件は注文系で、実注文がないと測れないため未実測と明記しています）。公式MCPレジストリにも掲載済みです。検証の内訳は [docs/verification-log.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/verification-log.md) にあります。
+
+**30秒で試す（トークンなし）**：AIクライアントの設定に次を登録し、「ショップの状態を教えて」と話しかけてください。架空データで雰囲気が分かります。
+
+```json
+{
+  "mcpServers": {
+    "base-mcp-jp": {
+      "command": "npx",
+      "args": ["-y", "--ignore-scripts", "base-mcp-jp", "--mock", "--readonly"]
+    }
+  }
+}
+```
 
 同人・クリエイターのショップから、複数店舗を回す運営まで想定しています。イベント前の在庫チェック、未発送の見落とし防止、売れ筋と死に筋の把握、告知文の下書き——管理画面で何画面も開いていた確認を、会話に置き換えてください。
 
@@ -41,7 +61,7 @@ https://5himq.github.io/base-mcp-jp/llms.txt
 | 質問・不具合報告 | https://github.com/5himq/base-mcp-jp/issues |
 | サポート案内 | [SUPPORT.md](SUPPORT.md) |
 
-**配布状態**：正規の導入経路はnpm（`npx -y --ignore-scripts base-mcp-jp`）です。公式MCPレジストリ向けの `server.json` はリポジトリに同梱していますが、レジストリへの掲載は準備中で、掲載完了まではnpm経由で導入してください。.mcpb版は `manifest.json` と作成手順（[docs/mcpb-and-mock.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/mcpb-and-mock.md)）を用意し、v0.0.49で実パックと同梱物検証まで確認済みですが（実測した版数は [docs/mcpb-and-mock.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/mcpb-and-mock.md) に明記）、完成した `.mcpb` ファイルの配布はまだ行っておらず、ホストアプリへの実機インストールも未検証です。
+**配布状態**：正規の導入経路はnpm（`npx -y --ignore-scripts base-mcp-jp`）です。公式MCPレジストリにも掲載済みです（`server.json` 同梱）。導入経路はnpm経由が正規です。.mcpb版は `manifest.json` と作成手順（[docs/mcpb-and-mock.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/mcpb-and-mock.md)）を用意し、v0.0.49で実パックと同梱物検証まで確認済みですが（実測した版数は [docs/mcpb-and-mock.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/mcpb-and-mock.md) に明記）、完成した `.mcpb` ファイルの配布はまだ行っておらず、ホストアプリへの実機インストールも未検証です。
 
 **文書リンクの方針**：npm tarballに同梱される文書（全ツール一覧 `docs/tools.md`・セットアップ案内 `docs/setup-guide.md`・文書索引 `docs/README.md`・`README.en.md`・`SUPPORT.md`・`SECURITY.md`・`CHANGELOG.md`・`LICENSE`）へのリンクは相対リンクで、同梱版（導入した版と一致する文書）を指します。全ツール一覧（`docs/tools.md`）とセットアップ案内（`docs/setup-guide.md`）はnpm tarballにも同梱しており、同梱版は導入した版と一致します。同梱されていない文書（レシピ・定期レポート・設計文書等）へのリンクはGitHubの `main` ブランチ（最新）へのリンクのため、版数を固定して導入した場合（`base-mcp-jp@0.0.75` 等）は、そちらの文書の方が新しく、使っている版に無い機能や手順が書かれていることがあります。その場合は、AIの設定の引数にある版数表記（`base-mcp-jp@<版数>`）で手元の版数を確認し（版数なしの `npx -y --ignore-scripts base-mcp-jp --version` は最新版を表示するため、手元の版数の確認にはなりません）、[CHANGELOG.md](CHANGELOG.md) でその版の変更内容を確認してください。
 
@@ -298,8 +318,8 @@ node dist/index.js --mock   # トークンなし・架空データで起動（MC
 
 ## 検証の限界
 
-- テストはモック中心です。実APIの実測は、2026-12-13（v0.0.7時点）に自前の検証用ショップ（テスト商品1件・注文0件・カテゴリ0件）に対して行った、読み取り系10エンドポイント中8件の接続と応答形状の確認までです（読み取り系の残り2件は未実測です。どの2件かを含むエンドポイント別の内訳は一次記録に残っていないため、特定して主張しません。記録は [docs/verification-log.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/verification-log.md)）。MCP経由の全ツール呼び出しや、注文者情報マスキングの実データ確認は含みません。
-- 書き込みと危険操作（削除・公開切替・発送・キャンセル等）は実ショップで実行していません。危険操作は既定無効＋対象ID再入力＋プレビューで守っていますが、実測済みとは言えません。
+- テストはモック中心です。実APIの実測は、2026-12-14に自前の検証用ショップ（非公開、初期状態はテスト商品1件・注文0件・カテゴリ0件）に対して全37エンドポイント中29件を実トークンで実行し、全て正常応答を確認しました（読み取り9件・安全な書き込み14件・危険操作6件。書き込みと削除・公開切替は自作の検証用エンティティに対してのみ実行し、最後に削除して初期状態へ戻しています）。注文詳細1件は存在しないキーでの404エラー応答形状の確認までで、注文系書き込みの残り7件は注文が無いため未実測です（記録は [docs/verification-log.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/verification-log.md)）。MCP経由の全ツール呼び出しや、注文者情報マスキングの実データ確認は含みません。
+- 危険操作は既定無効＋対象ID再入力＋プレビューで守っています。発送・キャンセル等の注文系危険操作は実注文が無いため未実測です。
 - CIで検証しているのはUbuntu（Linux）上のNode.js 22系最新（開発・テスト）・開発用Node下限（`.nvmrc` の値でのbuild・型検査・テスト）とNode.js 20系最新（実行時スモークとtarball導入。20.0.0ちょうどの下限や、Node.js 20でのbuild・テストは検証範囲外）だけです。Windows向け案内（生成結果の `cmd /c npx ...` 形式・トークンファイル権限チェックなし）は生成形式と仕様に基づくもので、Windows/macOS実機・Node.js 24/26でのCI検証は未実施です。
 - 初めて使う場合は、読み取りスコープだけのトークン＋`--readonly` から始めてください。トークンは設定ファイルに平文で保存されるため、ファイルの共有・コミットはしないでください。
 
