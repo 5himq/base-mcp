@@ -16,6 +16,7 @@
     "ecommerce",
     "japanese",
     "在庫管理",
+    "在庫",
     "未発送",
     "売上集計",
     "ネットショップ",
@@ -60,7 +61,7 @@
       "type": "string"
     }
   },
-  "version": "0.0.75",
+  "version": "0.0.76",
   "icon": "icon.png",
   "support": "https://github.com/5himq/base-mcp-jp/blob/main/SUPPORT.md",
   "compatibility": {

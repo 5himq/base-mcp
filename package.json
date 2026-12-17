@@ -1,6 +1,6 @@
 {
   "name": "base-mcp-jp",
-  "version": "0.0.75",
+  "version": "0.0.76",
   "description": "BASEショップを、MCPに対応したAIならどれでも日本語で頼める非公式MCPサーバー（138ツール）。在庫・未発送・売上集計、書き込み既定無効・読み取り専用設定推奨・マスキング付き。",
   "mcpName": "io.github.5himq/base-mcp-jp",
   "license": "MIT",
@@ -22,6 +22,7 @@
     "ecommerce",
     "japanese",
     "在庫管理",
+    "在庫",
     "未発送",
     "売上集計",
     "ネットショップ",

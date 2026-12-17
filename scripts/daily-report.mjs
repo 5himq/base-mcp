@@ -135,7 +135,10 @@ async function api(path, body) {
       chunks.push(value); } }
   const merged=new Uint8Array(total); let off=0;
   for(const c of chunks){ merged.set(c,off); off+=c.byteLength; }
-  return JSON.parse(new TextDecoder().decode(merged));
+  // 判定99: 空・非JSON応答（res.body欠如含む）は生のSyntaxErrorでなく、
+  // 本体client.tsと同文面の形式異常として止める（サイズ超過と区別する）。
+  try{ return JSON.parse(new TextDecoder().decode(merged)); }
+  catch{ throw new Error(`BASE API がJSONでない応答を返しました（HTTP ${res.status}）: ${path}`); }
 }
 
 let text;
@@ -148,7 +151,7 @@ if (dryRun) { // #426 トークンがあっても見本のみ・実API/通知な
   // 不可視文字・末尾ドットの金額、detail配下のキャンセル証拠、
   // shipped系の発送証拠、状態の空白・大小・全角ゆれを本体と同判定にする
   // （定期レポートだけ売上・未発送件数が本体と食い違わないため）。
-  const INVISIBLE_RE=/[\u00ad\u034f\u061c\u180e\u200b-\u200f\u2060\ufeff\ufe00-\ufe0f\u{E0000}-\u{E007F}]/gu;
+  const INVISIBLE_RE=/[\u00ad\u034f\u061c\u180e\u200b-\u200f\u2060-\u2064\u206a-\u206f\ufeff\ufe00-\ufe0f\ufff9-\ufffb\u115f\u1160\u3164\uffa0\u{E0000}-\u{E007F}]/gu; // 判定85 本体values.ts INVISIBLE_REと同集合（判定76拡張への追随漏れ是正。単体配布のため複製を維持し、乖離はtest/limit-loop-85.test.tsで検出）
   const validNum=(v)=>{ if(typeof v==="number")return Number.isFinite(v)?v:null;
     if(typeof v==="string"){const t=v.replace(INVISIBLE_RE,"").trim()
       .replace(/[０-９＋－．−]/g,(c)=>"0123456789+-.-"["０１２３４５６７８９＋－．−".indexOf(c)]);

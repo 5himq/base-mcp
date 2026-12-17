@@ -216,6 +216,9 @@ export function cloneDraftPayload(item: any, opts:{new_name?:string;copy_stock?:
     stock: opts.copy_stock && copyableStock ? effectiveStock(item) : 0, // #529 種類合計 #967 異常・不明在庫は0（プレビューで確認可能）
     ...(firstVisibleText(item?.detail,item?.description) ? {detail:firstVisibleText(item?.detail,item?.description)} : {}), // 判定52/74
     ...(codeTextOf(opts.new_identifier) ? {identifier:codeTextOf(opts.new_identifier)} : {}), // 判定74 不可視のみコードを持ち込まない
+    // 実測2026-12-14: 作成APIは type / item_tax_type 必須、visible は未認識キー。
+    type:"normal",
+    item_tax_type: item?.item_tax_type==="reduced" ? "reduced" : "standard",
     visible:false,
   };
 }
@@ -527,7 +530,7 @@ export function pickingList(orders:any[], details:Record<string,any>={}) {
       // 判定65 無効要素だけの詳細明細で一覧明細を隠さない（packing/allocationと統一）
       const lines=orderHasLines(d)?pickOrderLines(d):pickOrderLines(o);
       let orderNegativeLines=0,orderNegativeUnits=0; // #849
-      const items=lines.filter((x:any)=>!isCancelled(x)).map((raw:any)=>{
+      const mappedItems=lines.filter((x:any)=>!isCancelled(x)).map((raw:any)=>{
         const x=raw&&typeof raw==="object"?raw:{}; // 判定65 null明細で例外にせず数量不明として開示する
         const q=quantityOf(x); // #601 数量不明を1に捏造しない
         if(q===null)quantityUnknownLines++;
@@ -537,15 +540,17 @@ export function pickingList(orders:any[], details:Record<string,any>={}) {
           name:(hasVisibleText(x.name)?x.name.trim():(hasVisibleText(x.title)?x.title.trim():(hasVisibleText(x.item_name)?x.item_name.trim():null))), // 判定66/73
           quantity:q,
           variation:(hasVisibleText(x.variation_name)?x.variation_name.trim():(hasVisibleText(x.variation)?x.variation.trim():(x.variation&&typeof x.variation==="object"&&hasVisibleText(x.variation.name)?x.variation.name.trim():null))), // 判定61 判定66/73 種類オブジェクト名も読む（同名商品の別種類を合算しない）
-          ...(idKeyOf(variationId)!==null?{variation_id:variationId}:{})};})
-        .filter((x:any)=>x.quantity===null||x.quantity>0);
+          ...(idKeyOf(variationId)!==null?{variation_id:variationId}:{})};});
+      const items=mappedItems.filter((x:any)=>x.quantity===null||x.quantity>0);
+      const negativeItems=mappedItems.filter((x:any)=>x.quantity!==null&&x.quantity<0); // 判定155 負数量明細の特定情報を残す（対象・集計からは分離）
       // 判定66 表示も dispatch/export と統一する（空白キー・不正日時・detail.status）
       return {unique_key:uniqueKeyOf(o.unique_key), // 判定73
         status:orderStatusKey(o),
         ordered_at:hasTimestamp(o.ordered_at)?o.ordered_at:(hasTimestamp(o.created_at)?o.created_at:(o.ordered_at??o.created_at??null)),
         item_count:items.reduce((sum,x)=>satAdd(sum,(x.quantity??0)),0),
         quantity_unknown_lines:items.filter((x:any)=>x.quantity===null).length,
-        negative_quantity_lines:orderNegativeLines,negative_quantity_units:orderNegativeUnits,items};});
+        negative_quantity_lines:orderNegativeLines,negative_quantity_units:orderNegativeUnits,items,
+        ...(negativeItems.length?{negative_items:negativeItems}:{})};}); // 判定155 ある場合のみ開示（既存形状互換）
   const totals=new Map<string,any>();
   // 判定58: variation_id が違えば同名でも別行にする。名前だけの明細は、
   // 同一商品・同名で variation_id が一意に定まる場合のみその行へ寄せる。
@@ -581,7 +586,7 @@ export function pickingList(orders:any[], details:Record<string,any>={}) {
     quantity_unknown_lines:quantityUnknownLines,
     negative_quantity_lines:negativeQuantityLines,negative_quantity_units:negativeQuantityUnits, // #849
     note:"個人情報（氏名・住所・メール）は含みません。明細が取れない注文はitemsが空です。名前なし明細もitem_totalsに含みます（name_missing）。"
-      +(negativeQuantityLines?`数量が負数の明細${negativeQuantityLines}件はピッキング対象・item_totalsから分離し negative_quantity_* に開示しています。`:"")
+      +(negativeQuantityLines?`数量が負数の明細${negativeQuantityLines}件はピッキング対象・item_totalsから分離し negative_quantity_* と注文ごとの negative_items に開示しています。`:"")
       +(unknownStatusOrders?`ステータスが未知・完了等の注文${unknownStatusOrders}件は未発送に入れず unknown_status_orders に分離しています。`:"")};
 }
 export function parseMaxResultChars(v:string|undefined):number|null{

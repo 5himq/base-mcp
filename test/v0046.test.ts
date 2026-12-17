@@ -301,7 +301,7 @@ describe("v0.0.47 候補479-521", () => {
     expect(read("README.md")).toContain("docs/webhook-receiver.md");
     expect(read("index.html")).toContain('hreflang="x-default"');
     const pkg = JSON.parse(read("package.json"));
-    expect(pkg.version).toBe("0.0.75");
+    expect(pkg.version).toBe("0.0.76");
     expect(pkg.keywords).not.toContain("claude"); expect(pkg.keywords).not.toContain("cursor");
     const serverJson = JSON.parse(read("server.json"));
     const tok = serverJson.packages[0].environmentVariables.find((e: any) => e.name === "BASE_ACCESS_TOKEN");

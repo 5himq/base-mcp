@@ -3,7 +3,7 @@
   "name": "io.github.5himq/base-mcp-jp",
   "title": "BASE MCP (Japanese)",
   "description": "BASEショップを、MCPに対応したAIならどれでも日本語で頼める非公式MCPサーバー（138ツール）。在庫・未発送・売上集計、書き込み既定無効・読み取り専用設定推奨・マスキング付き。",
-  "version": "0.0.75",
+  "version": "0.0.76",
   "websiteUrl": "https://5himq.github.io/base-mcp-jp/",
   "repository": {
     "source": "github",
@@ -49,7 +49,7 @@
       "transport": {
         "type": "stdio"
       },
-      "version": "0.0.75",
+      "version": "0.0.76",
       "packageArguments": [
         {
           "type": "positional",

@@ -1,6 +1,6 @@
 # base-mcp-jp
 
-> BASE（日本のネットショップ基盤）のショップ運営を、MCPに対応したAIならどれでも日本語で話しかけて頼めるMCPサーバー。公式APIの37エンドポイントすべてを実装し、APIにない売上集計・未発送チェック・在庫点検・商品ページ診断・計画試算をローカル計算で補った全138ツール＋Prompts最大8件＋Resources最大3件＋テンプレート1件（業務別プロファイルでは減る。v0.0.75）。推奨設定（--readonly）では書き込み用ツールを出さず、それ以外でも書き込みは明示的に有効化するまで実行されない。購入者情報は既定でマスキングされ、削除・公開切替・発送・キャンセルなどの危険操作は既定無効。このサーバーがトークンを送る先はBASE API originだけ（localhostモック上書きを除く）。設定ファイルは平文で、クライアント同期・外部実行環境では保管先がその環境になる。ただしAIが読んだ商品・注文の要約は利用するAIサービスへ渡る。無料・MITライセンス・npm公開済み。非公式ツールであり、BASE株式会社の公式・提携・推奨を受けたものではない。BASE API v2（β）を利用するため仕様は予告なく変わる場合がある。
+> BASE（日本のネットショップ基盤）のショップ運営を、MCPに対応したAIならどれでも日本語で話しかけて頼めるMCPサーバー。公式APIの37エンドポイントすべてを実装し、APIにない売上集計・未発送チェック・在庫点検・商品ページ診断・計画試算をローカル計算で補った全138ツール＋Prompts最大8件＋Resources最大3件＋テンプレート1件（業務別プロファイルでは減る。v0.0.76）。推奨設定（--readonly）では書き込み用ツールを出さず、それ以外でも書き込みは明示的に有効化するまで実行されない。購入者情報は既定でマスキングされ、削除・公開切替・発送・キャンセルなどの危険操作は既定無効。このサーバーがトークンを送る先はBASE API originだけ（localhostモック上書きを除く）。設定ファイルは平文で、クライアント同期・外部実行環境では保管先がその環境になる。ただしAIが読んだ商品・注文の要約は利用するAIサービスへ渡る。無料・MITライセンス・npm公開済み。非公式ツールであり、BASE株式会社の公式・提携・推奨を受けたものではない。BASE API v2（β）を利用するため仕様は予告なく変わる場合がある。
 
 このファイルは、AIアシスタントにこのプロジェクトを渡すための入口です。利用者が「このリンクを読んで導入を手伝って」と渡した場合は、下の「導入」リンク先の手順に沿って案内してください。トークンの値をチャットで聞き出したり、コードやリポジトリへ書かせたりしないでください。トークンは利用者自身がBASE Developersで発行し、MCPクライアントの設定ファイルの環境変数 `BASE_ACCESS_TOKEN` に入れます。設定ファイルにトークン自体を書きたくない場合は、トークンファイル（環境変数 `BASE_ACCESS_TOKEN_FILE` にパスを指定、権限0600）も使えます。優先順位は `BASE_ACCESS_TOKEN`（空でない場合）が先です。
 
@@ -18,10 +18,10 @@
 - 紹介ページ（GitHub Pages）: https://5himq.github.io/base-mcp-jp/
 - このファイル（llms.txt）: https://5himq.github.io/base-mcp-jp/llms.txt
 - 質問・不具合報告: https://github.com/5himq/base-mcp-jp/issues
-- 定期レポート: `npx -y --ignore-scripts --package base-mcp-jp@0.0.75 base-mcp-jp-daily-report [--dry-run] [--days 7]`（同梱 `scripts/daily-report.mjs`、cron/GitHub Actions用。defaultプロファイルの1店舗のみで（`default=` で別envを定義した場合はその店舗）多店舗集計には対応しない。手順は [docs/scheduled-report.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/docs/scheduled-report.md)）
+- 定期レポート: `npx -y --ignore-scripts --package base-mcp-jp@0.0.76 base-mcp-jp-daily-report [--dry-run] [--days 7]`（同梱 `scripts/daily-report.mjs`、cron/GitHub Actions用。defaultプロファイルの1店舗のみで（`default=` で別envを定義した場合はその店舗）多店舗集計には対応しない。手順は [docs/scheduled-report.md](https://raw.githubusercontent.com/5himq/base-mcp-jp/main/docs/scheduled-report.md)）
 - 配布状態: 正規の導入経路はnpm。公式MCPレジストリにも掲載済み（server.json 同梱）。.mcpb版は manifest.json と作成手順を用意しv0.0.49で実パック検証済みだが（実測版数は docs/mcpb-and-mock.md）、完成ファイルの配布はまだ行っておらず、ホストアプリ実機は未検証。利用者へはnpm経由を案内すること。
 - 文書リンクの方針: このファイルとREADMEから辿る文書はGitHub main（最新）へのリンク。ただし docs/tools.md と docs/setup-guide.md はnpm tarballにも同梱され、同梱版は導入版と一致する。版数を固定して導入した利用者には、文書が手元の版より新しい場合があることを伝え、手元の版数はAIの設定の引数の版数表記（`base-mcp-jp@<版数>`）で確認させること。版数なしの `npx -y --ignore-scripts base-mcp-jp --version` は最新版の表示であり手元の版数ではないため、実行ファイルの確認は固定した版数を付けた `npx -y --ignore-scripts base-mcp-jp@<設定の版数> --version` で行わせ、CHANGELOGでその版の変更内容を確認させること。
-- 版数の固定: 版数なしの `npx -y --ignore-scripts base-mcp-jp` と `--print-config` の生成結果は起動のたびに最新版を取得する。固定する場合は `base-mcp-jp@0.0.75` のように版数付きにし、更新時に手で上げる。ただし固定できるのは本パッケージの版数で、依存パッケージは導入時に互換範囲で解決される（lockfileはtarballに同梱しない）。定期レポートのGitHub Actions例は版数固定が既定。
+- 版数の固定: 版数なしの `npx -y --ignore-scripts base-mcp-jp` と `--print-config` の生成結果は起動のたびに最新版を取得する。固定する場合は `base-mcp-jp@0.0.76` のように版数付きにし、更新時に手で上げる。ただし固定できるのは本パッケージの版数で、依存パッケージは導入時に互換範囲で解決される（lockfileはtarballに同梱しない）。定期レポートのGitHub Actions例は版数固定が既定。
 
 最小設定（推奨する読み取り専用設定）は手書きJSONを正とせず、利用者のAIに合わせて `npx -y --ignore-scripts base-mcp-jp --print-config=<クライアント>` で生成し、その `_note` の案内に従うこと。Windowsでは生成結果の形を優先する。形式はクライアントごとに異なる（codexはTOML文字列、vscodeは servers キー、その他は mcpServers キー）ため、他クライアント向けの形式をそのまま貼らせないこと。既存設定がある場合はファイル全体を置き換えず、バックアップを取って `base` の項目だけを追加し、AIを再起動する。
 

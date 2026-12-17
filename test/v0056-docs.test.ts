@@ -43,16 +43,16 @@ describe("判定59 文書是正（868/869/872/873/875/878/879）", () => {
 
   it("872 実測数字が日英/llms/index/verification-logで一致", () => {
     const vlog = read("docs/verification-log.md");
-    expect(vlog).toContain("読み取り系10エンドポイント中8件");
-    expect(vlog).toContain("残り2件は未実測");
-    expect(vlog).toContain("2026-12-13");
+    expect(vlog).toContain("全37エンドポイント中29件");
+    expect(vlog).toContain("対象なしのため未実測");
+    expect(vlog).toContain("2026-12-14");
     for (const f of ["README.md", "llms.txt", "index.html"]) {
-      expect(read(f), f).toContain("読み取り系10エンドポイント中8件");
-      expect(read(f), f).toContain("残り2件は未実測");
-      expect(read(f), f).toContain("2026-12-13");
+      expect(read(f), f).toContain("全37エンドポイント中29件");
+      expect(read(f), f).toContain("残り7件は注文が無いため未実測");
+      expect(read(f), f).toContain("2026-12-14");
     }
-    expect(read("README.en.md")).toContain("8 of 10 read endpoints");
-    expect(read("README.en.md")).toContain("other 2 read endpoints are not verified");
+    expect(read("README.en.md")).toContain("29 of 37 endpoints");
+    expect(read("README.en.md")).toContain("other 7 order-write endpoints are not verified");
     expect(read("index.html")).not.toContain("読み取り系の一部");
   });
 
@@ -195,7 +195,7 @@ describe("判定59 検査・スクリプト強化（870/874/876/877）", () => {
           "危険操作は既定無効**：削除・公開／非公開の切替・発送・キャンセル・注文の個人情報更新（12件）は、`BASE_MCP_ENABLE_WRITE=1`（書き込み有効化）に加えて",
           "危険操作は既定無効**：削除・公開／非公開の切替・発送・キャンセル・注文の個人情報更新（12件）は、"],
         ["実測数字ずれ", "index.html",
-          "読み取り系10エンドポイント中8件", "読み取り系10エンドポイント中9件"],
+          "全37エンドポイント中29件", "全37エンドポイント中30件"],
       ];
       for (const [label, file, from, to] of mutations) {
         const original = read(file);

@@ -108,7 +108,7 @@ npx -y --ignore-scripts base-mcp-jp --print-config=cursor
 
 > npm公開済みです。通常は `npx -y --ignore-scripts base-mcp-jp` で導入できます。リポジトリから使う場合はcloneして `npm ci --ignore-scripts && npm run build` し、`command` に `node`、`args` に `dist/index.js` の絶対パスと推奨設定の `--readonly` を指定してください（例: `"args": ["/絶対パス/dist/index.js", "--readonly"]`）。clone経路のbuildには開発用Node.js（22.12以上（22系）・24系・26以上。`package.json` の `devEngines` と `.nvmrc` が正本）が必要です。実行だけならNode.js 20以上で足りますが、build・テストは開発用Node要件を満たしてください。
 
-**版数の固定**：`npx -y --ignore-scripts base-mcp-jp`（版数なし）と `--print-config` の生成結果は、起動のたびにnpmの最新版を取得します。版数を固定したい場合は引数を `["-y", "--ignore-scripts", "base-mcp-jp@0.0.75", "--readonly"]` のように版数付きに書き換え、更新時に版数を手で上げてください。ただし固定できるのは本パッケージの版数で、依存パッケージは導入時に `package.json` の互換範囲（`^`）で解決されます（lockfileはtarballに同梱しません）。
+**版数の固定**：`npx -y --ignore-scripts base-mcp-jp`（版数なし）と `--print-config` の生成結果は、起動のたびにnpmの最新版を取得します。版数を固定したい場合は引数を `["-y", "--ignore-scripts", "base-mcp-jp@0.0.76", "--readonly"]` のように版数付きに書き換え、更新時に版数を手で上げてください。ただし固定できるのは本パッケージの版数で、依存パッケージは導入時に `package.json` の互換範囲（`^`）で解決されます（lockfileはtarballに同梱しません）。
 
 **トークンファイル**：設定ファイルにトークン自体を書きたくない場合は、トークンだけを書いたファイルを別に置き、`env` に `BASE_ACCESS_TOKEN_FILE`（そのファイルのパス）を指定できます。優先順位は `BASE_ACCESS_TOKEN`（空でない場合）が先で、無い場合にファイルを読みます。ファイルは本人だけが読める権限（0600）にしてください。パスは**絶対パス**で指定してください（相対パスは起動時の作業ディレクトリで解決されるため、診断を実行したターミナルとAIクライアント起動時で別のファイルを指すことがあります。`--doctor` は相対パスの場合に警告します）。`--doctor` は権限が広い場合にも警告しますが起動は止めず、Windowsでは権限チェックを行いません。トークンファイルは既定トークン専用で、多店舗の店舗別トークンには使えません。
 
@@ -194,7 +194,7 @@ AIに「セットアップ診断をして」と頼んでください（`setup_di
 - その他: `BASE_MCP_CACHE=0`（応答キャッシュ無効。既定は商品一覧30秒・カテゴリ／ショップ情報5分の短期キャッシュで、注文はキャッシュしません）、`BASE_MCP_DISABLE_ELICITATION=1`（危険操作の確認ダイアログ無効。対象ID再入力は維持）、`BASE_MCP_MAX_RESULT_CHARS`（1回のツール結果の文字数上限。1000〜1000000の整数、既定20000。不正値は無制限に倒さずエラー）、`BASE_MCP_MAX_WRITES_PER_SESSION`（1セッションの書き込み上限。1〜100000の整数。任意で、未設定では上限なし）、`BASE_MCP_AUDIT_LOG`（危険操作の監査ログの追記先ファイルパス。**絶対パス推奨**。相対パスは起動時の作業ディレクトリで解決され、別のファイルへ追記されることがあります。`--doctor` は相対パスの場合に警告します。未設定時は標準エラー出力のみ）、`BASE_MCP_AUDIT_HMAC_KEY`（監査ログ行ハッシュのHMAC鍵。16文字以上。設定時は検証にも同じ鍵が必要）、`BASE_MCP_MOCK=1`、`BASE_MCP_SCHEDULE_FILE`（スケジューラ設定JSONのパス）、`BASE_MCP_SHUTDOWN_TIMEOUT_MS`（終了時に実行中書き込みの完了を待つ上限ミリ秒。既定30000、最大300000。不正値は既定値として扱います）。
 - スケジューラ記法の仕様: [security-scheduler.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/security-scheduler.md) の「スケジュール記法の仕様」を参照してください（`interval:` / `daily:` / `weekly:` の書式と上限）。
 - 開発用（通常の導入では不要）: `BASE_API_REFERENCE_URL`（公式API仕様の追随確認 `scripts/check-api-spec.mjs` の取得先差し替え用。公式ホスト `apiv2.thebase.com`（ポートなし／443のみ）とlocalhost／127.0.0.1のみ許可され、それ以外は取得せずエラー終了します。空文字・空白だけの場合も未設定扱いにせずエラー終了します。サーバー本体は読みません）。
-- 定期レポート: 同梱の `scripts/daily-report.mjs`（npm経由では `npx -y --ignore-scripts --package base-mcp-jp@0.0.75 base-mcp-jp-daily-report [--dry-run] [--days 7]`。`base-mcp-jp-daily-report` というコマンド名だけでは、グローバル導入していない環境のPATHに無く実行できません）で、cronやGitHub Actionsから売上・未発送・在庫僅少を定期通知できます。手順は [scheduled-report.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/scheduled-report.md) を参照してください。
+- 定期レポート: 同梱の `scripts/daily-report.mjs`（npm経由では `npx -y --ignore-scripts --package base-mcp-jp@0.0.76 base-mcp-jp-daily-report [--dry-run] [--days 7]`。`base-mcp-jp-daily-report` というコマンド名だけでは、グローバル導入していない環境のPATHに無く実行できません）で、cronやGitHub Actionsから売上・未発送・在庫僅少を定期通知できます。手順は [scheduled-report.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/scheduled-report.md) を参照してください。
 
 ---
 

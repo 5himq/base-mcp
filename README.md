@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node.js 20+](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org/)
 
-**v0.0.75・138ツール＋Prompts最大8件＋Resources最大3件＋テンプレート1件／npm公開済み／無料（MIT）**
+**v0.0.76・138ツール＋Prompts最大8件＋Resources最大3件＋テンプレート1件／npm公開済み／無料（MIT）**
 
 管理画面を開いて、未発送を数えて、在庫を目で追って、売上を電卓で足す。その作業を、AIに日本語で一言頼むだけに変える道具です。
 
@@ -63,7 +63,7 @@ https://5himq.github.io/base-mcp-jp/llms.txt
 
 **配布状態**：正規の導入経路はnpm（`npx -y --ignore-scripts base-mcp-jp`）です。公式MCPレジストリにも掲載済みです（`server.json` 同梱）。導入経路はnpm経由が正規です。.mcpb版は `manifest.json` と作成手順（[docs/mcpb-and-mock.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/mcpb-and-mock.md)）を用意し、v0.0.49で実パックと同梱物検証まで確認済みですが（実測した版数は [docs/mcpb-and-mock.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/mcpb-and-mock.md) に明記）、完成した `.mcpb` ファイルの配布はまだ行っておらず、ホストアプリへの実機インストールも未検証です。
 
-**文書リンクの方針**：npm tarballに同梱される文書（全ツール一覧 `docs/tools.md`・セットアップ案内 `docs/setup-guide.md`・文書索引 `docs/README.md`・`README.en.md`・`SUPPORT.md`・`SECURITY.md`・`CHANGELOG.md`・`LICENSE`）へのリンクは相対リンクで、同梱版（導入した版と一致する文書）を指します。全ツール一覧（`docs/tools.md`）とセットアップ案内（`docs/setup-guide.md`）はnpm tarballにも同梱しており、同梱版は導入した版と一致します。同梱されていない文書（レシピ・定期レポート・設計文書等）へのリンクはGitHubの `main` ブランチ（最新）へのリンクのため、版数を固定して導入した場合（`base-mcp-jp@0.0.75` 等）は、そちらの文書の方が新しく、使っている版に無い機能や手順が書かれていることがあります。その場合は、AIの設定の引数にある版数表記（`base-mcp-jp@<版数>`）で手元の版数を確認し（版数なしの `npx -y --ignore-scripts base-mcp-jp --version` は最新版を表示するため、手元の版数の確認にはなりません）、[CHANGELOG.md](CHANGELOG.md) でその版の変更内容を確認してください。
+**文書リンクの方針**：npm tarballに同梱される文書（全ツール一覧 `docs/tools.md`・セットアップ案内 `docs/setup-guide.md`・文書索引 `docs/README.md`・`README.en.md`・`SUPPORT.md`・`SECURITY.md`・`CHANGELOG.md`・`LICENSE`）へのリンクは相対リンクで、同梱版（導入した版と一致する文書）を指します。全ツール一覧（`docs/tools.md`）とセットアップ案内（`docs/setup-guide.md`）はnpm tarballにも同梱しており、同梱版は導入した版と一致します。同梱されていない文書（レシピ・定期レポート・設計文書等）へのリンクはGitHubの `main` ブランチ（最新）へのリンクのため、版数を固定して導入した場合（`base-mcp-jp@0.0.76` 等）は、そちらの文書の方が新しく、使っている版に無い機能や手順が書かれていることがあります。その場合は、AIの設定の引数にある版数表記（`base-mcp-jp@<版数>`）で手元の版数を確認し（版数なしの `npx -y --ignore-scripts base-mcp-jp --version` は最新版を表示するため、手元の版数の確認にはなりません）、[CHANGELOG.md](CHANGELOG.md) でその版の変更内容を確認してください。
 
 ## 目次
 
@@ -135,7 +135,7 @@ npx -y --ignore-scripts base-mcp-jp --doctor                # このターミナ
 
 導入時の `npx -y --ignore-scripts` は、依存パッケージのinstall scriptを実行せずに取得・起動する形です（本パッケージの起動にinstall scriptは不要です）。`--print-config` の生成結果と定期レポートの案内も同じ形です。上の設定は読み取り専用（`--readonly`）が既定です。まずこれで始め、書き込みが必要になったら `--readonly` を外してください（外しても書き込みは有効化フラグ＋確認がそろうまで実行されません）。`--print-config` で生成する設定も同じ読み取り専用です。
 
-**版数の固定について**：上の `npx -y --ignore-scripts base-mcp-jp`（版数なし）は、起動のたびにnpmの最新版を取得します。自動で新しくなる反面、意図しない更新で挙動が変わることもあります。版数を固定したい場合は、設定の引数を `["-y", "--ignore-scripts", "base-mcp-jp@0.0.75", "--readonly"]` のように版数付きにしてください（`--print-config` の生成結果も版数なしなので、固定する場合は生成後に書き換えます）。固定した場合は、更新時に版数を手で上げてください。ただし固定できるのは本パッケージの版数で、依存パッケージは導入時に `package.json` の互換範囲（`^`）で解決されます（lockfileはtarballに同梱しません）。定期レポートのGitHub Actions例は、無人実行で挙動が変わらないよう版数固定が既定です。現在使っている版数は、AIの設定の引数の版数表記（`base-mcp-jp@<版数>`）で確認してください。版数なしの `npx -y --ignore-scripts base-mcp-jp --version` は最新版を表示するだけです。実行ファイルの版数を確かめる場合は、設定と同じ版数を付けた `npx -y --ignore-scripts base-mcp-jp@<設定の版数> --version` を使ってください。
+**版数の固定について**：上の `npx -y --ignore-scripts base-mcp-jp`（版数なし）は、起動のたびにnpmの最新版を取得します。自動で新しくなる反面、意図しない更新で挙動が変わることもあります。版数を固定したい場合は、設定の引数を `["-y", "--ignore-scripts", "base-mcp-jp@0.0.76", "--readonly"]` のように版数付きにしてください（`--print-config` の生成結果も版数なしなので、固定する場合は生成後に書き換えます）。固定した場合は、更新時に版数を手で上げてください。ただし固定できるのは本パッケージの版数で、依存パッケージは導入時に `package.json` の互換範囲（`^`）で解決されます（lockfileはtarballに同梱しません）。定期レポートのGitHub Actions例は、無人実行で挙動が変わらないよう版数固定が既定です。現在使っている版数は、AIの設定の引数の版数表記（`base-mcp-jp@<版数>`）で確認してください。版数なしの `npx -y --ignore-scripts base-mcp-jp --version` は最新版を表示するだけです。実行ファイルの版数を確かめる場合は、設定と同じ版数を付けた `npx -y --ignore-scripts base-mcp-jp@<設定の版数> --version` を使ってください。
 
 
 ### スコープの選び方
@@ -234,7 +234,7 @@ PromptsとResourcesも、対応するツールが出るプロファイルでの�
 
 - **Slack／Discord通知**：通知ツールは `--readonly` では出ません（使う場合は外してください）。本文のプレビュー確認（`dry_run`、既定）には Webhook URL は不要で、未設定でも在庫・未発送・売上の通知本文を確認できます。Webhook URL（環境変数 `BASE_MCP_WEBHOOK_URL`）が必須なのは実送信のときだけです。Webhook URL自体が秘密情報なので、公開したり共有したりしないでください。本文に購入者情報は含みません。実際に送信するには、設定済みの Webhook URL に加えて確認と `dry_run: false` の両方が必要です（未設定・不正な場合は送信されずエラーになります）。
 - **多店舗**：`BASE_MCP_SHOPS` に店舗名を並べ、各トークンを `BASE_MCP_TOKEN_<店舗名の大文字>` に置くと、`multi_shop_summary` で横断集計できます（`--readonly` でも可）。店舗プロファイルの切替もできます（切替は確認必須。`--readonly` では切替ツールは出ません）。呼び出し開始時に操作対象を固定し、途中の切替の影響を受けにくくしていますが、書き込み前には対象プロファイルの確認をお願いします。注意が3つあります。(1) 多店舗を設定しても、起動には既定トークン（`BASE_ACCESS_TOKEN`、またはトークンファイル）が必要です（`default=<店舗別トークンの環境変数名>` で別envを定義した場合を除く）。それ以外では店舗別トークンだけでは起動しません。(2) 横断集計の対象は「defaultプロファイルの店舗＋定義した店舗」で、default店舗も含まれます。defaultと同じ店舗を定義に含めると二重に数えます。(3) 店舗名は英数字・ハイフン・アンダースコア（64文字以内）で、大文字化して環境変数名を作るため、`my-shop` と `my_shop` のような名前は衝突してエラーになります。名前とトークン環境変数を明示したい場合は `BASE_MCP_PROFILES="main=BASE_ACCESS_TOKEN,sub=BASE_MCP_TOKEN_SUB"` 形式も使えます（こちらが優先され、`BASE_MCP_SHOPS` は無視されます）。詳しくは [docs/setup-guide.md](docs/setup-guide.md) のQ8を参照してください。
-- **定期レポート**：同梱の `scripts/daily-report.mjs`（npm経由では `npx -y --ignore-scripts --package base-mcp-jp@0.0.75 base-mcp-jp-daily-report`）で、cronやGitHub Actionsから売上・未発送・在庫僅少を定期通知できます。対象はdefaultプロファイルの1店舗のみで（`default=` で別envを定義した場合はその店舗）、多店舗の横断集計には対応していません。手順は [docs/scheduled-report.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/scheduled-report.md)。
+- **定期レポート**：同梱の `scripts/daily-report.mjs`（npm経由では `npx -y --ignore-scripts --package base-mcp-jp@0.0.76 base-mcp-jp-daily-report`）で、cronやGitHub Actionsから売上・未発送・在庫僅少を定期通知できます。対象はdefaultプロファイルの1店舗のみで（`default=` で別envを定義した場合はその店舗）、多店舗の横断集計には対応していません。手順は [docs/scheduled-report.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/scheduled-report.md)。
 - **他のMCPとの連携**：月次売上を会計系へ下書き連携する、商品表示のチェック材料を集める、といったレシピを [docs/recipes.md](https://github.com/5himq/base-mcp-jp/blob/main/docs/recipes.md) にまとめています。
 
 ## FAQ

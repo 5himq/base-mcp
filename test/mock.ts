@@ -167,7 +167,16 @@ export function createMockFetch(calls: MockCall[] = []): typeof fetch {
     if (path === "/api/user") return json(mockUser);
     if (path === "/api/items" && method === "POST") {
       const body = (init?.body ? JSON.parse(String(init.body)) : {}) as Record<string, unknown>;
-      return json({ id: 999, ...body, visible: false, variations: [], categories: [], images: [], options: [] }, 201);
+      // 実測2026-12-14の実APIスキーマ再現: type/item_tax_type必須、stock/visibleは未認識キーで400、応答は{item_id}のみ。
+      const errors: unknown[] = [];
+      if (!["normal", "takeout", "subscription", "lottery"].includes(String(body.type)))
+        errors.push({ detail: "Invalid discriminator value", pointer: "#/type" });
+      if (!["standard", "reduced"].includes(String(body.item_tax_type)))
+        errors.push({ detail: "Invalid option", pointer: "#/item_tax_type" });
+      const unknown = Object.keys(body).filter((k) => k === "stock" || k === "visible");
+      if (unknown.length) errors.push({ detail: `Unrecognized keys: ${unknown.join(", ")}`, pointer: "#" });
+      if (errors.length) return json({ type: "/errors/items/invalid-body", title: "Request body validation failed", status: 400, errors }, 400);
+      return json({ item_id: 999 }, 201);
     }
     if (path === "/api/items") {
       const params = new URL(url).searchParams;

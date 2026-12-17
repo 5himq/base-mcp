@@ -234,6 +234,7 @@ export function findLowStock(items: ItemLike[], threshold: number): LowStockEntr
   const vis = (item: any) => item.visible === true ? true : item.visible === false ? false : null;
   const isLow = (n: number) => Number.isInteger(n) && n >= 0 && n <= threshold; // 判定58
   for (const item of items) {
+    if (!item || typeof item !== "object") continue; // 判定109 null・非オブジェクト要素で全体を落とさず、正常要素だけ判定する
     const variations = dedupedVariations(Array.isArray(item.variations) ? item.variations : []); // 判定61 判定67 同一種の完全同一重複行は1行 文字列variationsを1文字ずつ種類に数えない
     // #648 種類在庫が一部欠落していても、既知の種類は種類単位で判定する
     // （親フォールバックで既知の種類在庫0を消さない。欠落種類は不明として出さない）
@@ -685,7 +686,7 @@ export function analyzeBestSellers(details: OrderDetailLike[], items: ItemLike[]
       byItem.set(mapKey, cur);
     });
   });
-  const ranking = [...byItem.values()].map(({ title_placeholder: _tp, ...r }) => ({ ...r, quantity: clampFinite(Math.round(satMul(r.quantity, sc))), sales: clampFinite(Math.round(satMul(r.sales, sc))), negative_sales_yen: clampFinite(Math.round(satMul(r.negative_sales_yen, sc))), orders: clampFinite(Math.round(satMul(r.orders, sc))), quantity_sampled: clampFinite(r.quantity), sales_sampled: clampFinite(r.sales), orders_sampled: clampFinite(r.orders), sample_scale: sc })).sort((a, b) => b.sales - a.sales || b.quantity - a.quantity || tieCmp(a, b)); // #481 判定73
+  const ranking = [...byItem.values()].map(({ title_placeholder: _tp, ...r }) => ({ ...r, sales_is_lower_bound: r.sales_missing_lines > 0, quantity: clampFinite(Math.round(satMul(r.quantity, sc))), sales: clampFinite(Math.round(satMul(r.sales, sc))), negative_sales_yen: clampFinite(Math.round(satMul(r.negative_sales_yen, sc))), orders: clampFinite(Math.round(satMul(r.orders, sc))), quantity_sampled: clampFinite(r.quantity), sales_sampled: clampFinite(r.sales), orders_sampled: clampFinite(r.orders), sample_scale: sc })).sort((a, b) => b.sales - a.sales || b.quantity - a.quantity || tieCmp(a, b)); // #481 判定73
   const soldKeys = new Set([...byItem.keys()].filter(k => k.startsWith("id:")).map(k => k.slice(3)));
   const effS = (i: any) => effectiveStock(i); // #416
   // #848 小数・負在庫（種類相殺で正味正を含む）は死に筋候補へ混ぜず異常として分離する
@@ -744,6 +745,15 @@ export function analyzeCategories(items: CategoryItemLike[], details: OrderDetai
   const catIdRaw = (c: any) => firstIdValue(c?.id,c?.category_id); // 判定67 空白・無効な id で category_id を隠さない
   const catNameRaw = (c: any): string | null => hasVisibleText(c?.name) ? c.name
     : hasVisibleText(c?.category_name) ? c.category_name : null; // 判定72 不可視のみのカテゴリ名は欠落
+  // 判定94 parent がオブジェクトでなく数値ID形状の文字列・数値（parent:"2"）でも
+  // 親カテゴリIDとして読む。名前文字列はIDと誤認しないため数値形状に限り、
+  // 自分自身を指す値は循環・自己親化を避けて無視する。parent_id が明示されればそちらを優先する。
+  const scalarParentId = (c: any): number | string | null => {
+    const v = c?.parent;
+    if (typeof v !== "number" && typeof v !== "string") return null;
+    const k = idKeyOf(v);
+    return k !== null && /^[+-]?\d+(\.\d+)?$/.test(k) && k !== idKeyOf(catIdRaw(c)) ? v : null;
+  };
   // 判定58: 親子関係を全商品から先に収集する。商品をまたいで階層が分かれていても
   // （孫は商品A、子→親は商品B）祖先まで遡って集計できるようにする。
   type CatInfo = { id: number | string | null; name: string; parent_id: number | string | null; synthetic: boolean };
@@ -755,7 +765,7 @@ export function analyzeCategories(items: CategoryItemLike[], details: OrderDetai
     visited.add(c);
     const idKey = idKeyOf(catIdRaw(c));
     const parent = c.parent && typeof c.parent === "object" ? c.parent : null;
-    const parentIdRaw = firstIdValue(parent ? catIdRaw(parent) : null, c.parent_id); // 判定67
+    const parentIdRaw = firstIdValue(parent ? catIdRaw(parent) : null, c.parent_id, scalarParentId(c)); // 判定67/94
     const parentKey = idKeyOf(parentIdRaw);
     const realName = catNameRaw(c); const hasRealName = realName !== null;
     if (idKey !== null) {
@@ -797,13 +807,20 @@ export function analyzeCategories(items: CategoryItemLike[], details: OrderDetai
     const out: Cat[] = []; const seen = new Map<string, Cat>();
     // 判定72 深さ上限で切らない。循環は訪問済みID＋オブジェクト集合で防ぐ
     const push = (start: any, startPath: string, visited: Set<string>) => { // 判定73 反復化
+      // 判定104 有効要素と混在する null・非オブジェクト要素も黙って落とさず
+      // 「カテゴリ不明」として個別に開示する（{} 要素のID不明開示と同基準）
+      if (!start || typeof start !== "object" || Array.isArray(start)) {
+        const key = `missing:${itemIdx}:${startPath}`;
+        if (!seen.has(key)) { const cat: Cat = { id: null, name: "カテゴリ不明", parent_id: null, key }; seen.set(key, cat); out.push(cat); }
+        return;
+      }
       const visitedObj = new Set<any>();
       for (let c: any = start, path = startPath; c && typeof c === "object" && !visitedObj.has(c);) {
       visitedObj.add(c);
       const idKey = idKeyOf(catIdRaw(c));
       const parent = c.parent && typeof c.parent === "object" ? c.parent : null;
       const known = idKey !== null ? catInfo.get(idKey) : undefined;
-      const parentIdRaw = firstIdValue(parent ? catIdRaw(parent) : null, c.parent_id, known?.parent_id); // 判定67
+      const parentIdRaw = firstIdValue(parent ? catIdRaw(parent) : null, c.parent_id, scalarParentId(c), known?.parent_id); // 判定67/94
       const parentKey = idKeyOf(parentIdRaw);
       const realName = catNameRaw(c); const hasRealName = realName !== null;
       // 判定78 名前だけカテゴリは形状によらず名前キーで合算する
@@ -878,7 +895,9 @@ export function analyzeCategories(items: CategoryItemLike[], details: OrderDetai
           parent_id: it.parent_id, parent_name: it.parent_name, _nameKey: true }], itemIdx);
       }
     }
-    if (hasCats && !hasValidCat && expanded.length === 0) invalidCategoryItems++; // #682 不正要素だけ・フォールバックなしなら商品を消さない
+    // #682/判定104 不正要素（null・非オブジェクト・配列）は有効要素と混在しても開示する
+    if (hasCats && (item.categories!.some((c: any) => !c || typeof c !== "object" || Array.isArray(c))
+      || (!hasValidCat && expanded.length === 0))) invalidCategoryItems++;
     const cats = expanded.length ? expanded : [{ id: null, name: hasCats ? "カテゴリ不明" : "カテゴリなし", parent_id: null, key: hasCats ? "invalid" : "none" }];
     if ((hasCats || expanded.length) && cats.some(c => c.id === null && !c.key.startsWith("name:"))) missingCategoryIdItems++;
     const itemKey = firstIdKey(item.id,(item as any).item_id) /* 判定77 */;

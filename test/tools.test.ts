@@ -184,9 +184,17 @@ describe("create_item_draft（非公開固定）", () => {
     const { data } = await callTool("create_item_draft", { name: "新商品", price: 1200, stock: 5, confirm: true });
     delete process.env.BASE_MCP_ENABLE_WRITE;
     expect(data.created_visible).toBe(false);
-    expect(data.item.visible).toBe(false);
+    // 実測2026-12-14: 作成応答は{item_id}のみ。visible/stockは未認識キーのため送らない。
+    expect(data.item.item_id).toBe(999);
     const call = calls.filter((c) => c.method === "POST" && c.url.endsWith("/api/items")).at(-1);
-    expect((call?.body as { visible: boolean }).visible).toBe(false);
+    const body = call?.body as Record<string, unknown>;
+    expect(body.type).toBe("normal");
+    expect(body.item_tax_type).toBe("standard");
+    expect(body.visible).toBeUndefined();
+    expect(body.stock).toBeUndefined();
+    // 在庫は作成後にPUT stockで設定される
+    const stockCall = calls.filter((c) => c.method === "PUT" && c.url.endsWith("/api/items/999/stock")).at(-1);
+    expect((stockCall?.body as { count: number }).count).toBe(5);
   });
 });
 

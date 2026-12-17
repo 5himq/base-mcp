@@ -33,7 +33,7 @@ async function call(mcp:Client,name:string,args:any={}) {
 
 describe("v0.0.50 候補537-557",()=>{
   it("版数と公開表現",()=>{
-    expect(JSON.parse(read("package.json")).version).toBe("0.0.75");
+    expect(JSON.parse(read("package.json")).version).toBe("0.0.76");
     expect(read("CHANGELOG.md")).toContain("## 0.0.50");
     expect(read("README.md")).toContain("MCPに対応したAIならどれでも");
     expect(JSON.parse(read("manifest.json")).server.mcp_config.args).toContain("--readonly");
@@ -157,7 +157,7 @@ describe("v0.0.50 候補537-557",()=>{
     expect(read("docs/tools.md")).toContain("このツールだけでは完結しません");
     expect(read("README.en.md")).not.toContain("only in your PC's config file");
     expect(read("SECURITY.md")).toContain("非公開の連絡先を希望します");
-    expect(read("docs/examples/github-actions-daily-report.yml")).toContain("base-mcp-jp@0.0.75");
+    expect(read("docs/examples/github-actions-daily-report.yml")).toContain("base-mcp-jp@0.0.76");
     expect(read(".gitignore")).toContain(".env.*");
     expect(read("package.json")).toContain("clean-dist");
   });

@@ -35,7 +35,7 @@ BASE_MCP_MOCK=1 npx -y --ignore-scripts base-mcp-jp
 
 - `server.entry_point` は `dist/index.js`、`mcp_config` は `node ${__dirname}/dist/index.js --readonly`。実行には Node.js 20以上が必要です（manifest の `compatibility.runtimes.node` に `>=20` と宣言し、説明文にも明記しています。ホストアプリ側の Node.js が20未満の場合は起動しません）。
 - `user_config` は `base_access_token`（sensitive・必須（トークンなしでは起動しません。モックはnpm経由の--mock））だけに絞り、`BASE_ACCESS_TOKEN` へ渡します。書き込み・危険操作の有効化フラグは意図的に含めていません（.mcpb 経由の導入は読み取り専用デフォルトを守るため。有効化したい場合は通常の MCP クライアント設定を使ってください）。
-- アイコンは `icon.png`（512×512 PNG）を同梱し、manifest の `icon` で参照します。`llms.txt`（AIに渡す用入口）と `scripts/daily-report.mjs`（定期レポート）も同梱します。ただし .mcpb 版の起動は読み取り専用固定で、定期レポートは .mcpb の起動経路には含まれません（ホストアプリの中から定期レポートを実行する手段はありません）。定期レポートを使う場合は、npm版のコマンドが正規の到達手段です: `npx -y --ignore-scripts --package base-mcp-jp@0.0.75 base-mcp-jp-daily-report --dry-run`（手順は [scheduled-report.md](scheduled-report.md)）。
+- アイコンは `icon.png`（512×512 PNG）を同梱し、manifest の `icon` で参照します。`llms.txt`（AIに渡す用入口）と `scripts/daily-report.mjs`（定期レポート）も同梱します。ただし .mcpb 版の起動は読み取り専用固定で、定期レポートは .mcpb の起動経路には含まれません（ホストアプリの中から定期レポートを実行する手段はありません）。定期レポートを使う場合は、npm版のコマンドが正規の到達手段です: `npx -y --ignore-scripts --package base-mcp-jp@0.0.76 base-mcp-jp-daily-report --dry-run`（手順は [scheduled-report.md](scheduled-report.md)）。
 - 同梱ファイル自体を使う場合（自前でパックした場合など）は、`.mcpb` がZIPアーカイブであることを使って取り出します。`scripts/daily-report.mjs` と `package.json` を相対配置を保って展開してください（`--version` が隣の `package.json` を読みます）:
 
   展開先は固定パスにしないでください（予測可能なパスは、別プロセスが
@@ -75,7 +75,7 @@ npm run pack:mcpb   # build→stagingへ許可リスト複写→本番依存の�
 - ホストアプリへ実際にインストールして起動確認も未実施です。
 - `.mcpbignore` に `test/`・`docs/`・`src/`・`.env`・`*.log`・監査ログの `.anchor`/`.lock`・`.github/` 等を記載しています。`pack:mcpb` は許可リスト複写＋同梱物検証を行うため、`.mcpbignore` の書式に依存しません。
 - `user_config` の boolean 型等で有効化フラグを受け取る方法は、環境変数への差し込み形式が未確認のため採用していません。
-- manifest の `version` は現在の `package.json`（0.0.75）に合わせてあります。リリース時に両方を更新してください。
+- manifest の `version` は現在の `package.json`（0.0.76）に合わせてあります。リリース時に両方を更新してください。
 - .mcpb版は `manifest.json` の引数で `--readonly` 固定です。書き込み・通知・店舗切替・キャッシュ消去ツールは出ません。トークンは `user_config` の必須項目で、トークンファイルや多店舗の店舗別トークンは使えません（既定トークンの1店舗のみ）。版数はパッケージに固定され、自動更新はしません。書き込みを使う場合はnpm版（`npx -y --ignore-scripts base-mcp-jp`）で `--readonly` を外し、有効化フラグと確認をそろえてください。
 
 ---

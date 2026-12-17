@@ -120,7 +120,7 @@ function compactInner(value: unknown, depth: number, seen: Set<object>, budget: 
       if (typeof k === "string" && isHeavyKey(k)) return Array.isArray(v) ? [[`${scrubFreeContactText(k)}_count`, v.length]] : [];
       return [[compactInner(k, depth + 1, seen, budget), compactInner(v, depth + 1, seen, budget)]];
     });
-    if (value.size > 200) entries.push(`…（省略、全${value.size}件）`);
+    if (value.size > 200) entries.push(["…（省略）", value.size]); // 判定79-84 Map省略もペア形（候補1709）
     return entries;
   }
   if (value instanceof Set) return [...value.values()].slice(0, 200).map((v) => compactInner(v, depth + 1, seen, budget));

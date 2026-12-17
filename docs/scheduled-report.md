@@ -1,6 +1,6 @@
 # 定期レポート（cron / GitHub Actions）
 
-`scripts/daily-report.mjs`（npm経由では `npx -y --ignore-scripts --package base-mcp-jp@0.0.75 base-mcp-jp-daily-report`）は、売上・未発送・在庫僅少を集計し、標準出力と任意でSlack/Discord Webhookへ通知します。購入者の氏名・住所・電話・メールは含みません。対象はdefaultプロファイルの1店舗のみで、多店舗の横断集計はしません。ただしdefaultの解決のためだけに `BASE_MCP_PROFILES` / `BASE_MCP_SHOPS` を読みます（下記）。
+`scripts/daily-report.mjs`（npm経由では `npx -y --ignore-scripts --package base-mcp-jp@0.0.76 base-mcp-jp-daily-report`）は、売上・未発送・在庫僅少を集計し、標準出力と任意でSlack/Discord Webhookへ通知します。購入者の氏名・住所・電話・メールは含みません。対象はdefaultプロファイルの1店舗のみで、多店舗の横断集計はしません。ただしdefaultの解決のためだけに `BASE_MCP_PROFILES` / `BASE_MCP_SHOPS` を読みます（下記）。
 
 > **非公式ツールです。** 本プロジェクトはBASE株式会社の公式・提携・推奨を受けたものではありません。
 
@@ -9,7 +9,7 @@
 ```bash
 node scripts/daily-report.mjs --dry-run
 # npm経由（PATHにコマンドが無くても実行できます）
-npx -y --ignore-scripts --package base-mcp-jp@0.0.75 base-mcp-jp-daily-report --dry-run
+npx -y --ignore-scripts --package base-mcp-jp@0.0.76 base-mcp-jp-daily-report --dry-run
 ```
 
 見本表示では、トークンがあっても実APIへ接続せず、通知も送りません。トークンファイルも読みません。使い方と版数は `--help` / `--version`（いずれも単独指定）で確認できます。
@@ -24,7 +24,7 @@ npx -y --ignore-scripts --package base-mcp-jp@0.0.75 base-mcp-jp-daily-report --
 # 設定した状態で実行します。
 node scripts/daily-report.mjs --days 7
 # npm経由の場合
-npx -y --ignore-scripts --package base-mcp-jp@0.0.75 base-mcp-jp-daily-report --days 7
+npx -y --ignore-scripts --package base-mcp-jp@0.0.76 base-mcp-jp-daily-report --days 7
 ```
 
 - トークンは `BASE_ACCESS_TOKEN` が優先で、無い場合に `BASE_ACCESS_TOKEN_FILE` のファイルを読みます（本体と同じ解決順序）。ファイルは本人だけが読める権限（0600）にしてください。
@@ -62,7 +62,7 @@ set -eu
 set -a
 . /path/to/base-daily-report.env
 set +a
-exec npx -y --ignore-scripts --package base-mcp-jp@0.0.75 base-mcp-jp-daily-report --days 1
+exec npx -y --ignore-scripts --package base-mcp-jp@0.0.76 base-mcp-jp-daily-report --days 1
 ```
 
 ```bash
@@ -70,11 +70,11 @@ chmod 700 /path/to/run-base-daily-report.sh   # 実行権限（所有者のみ�
 chmod 600 /path/to/base-daily-report.env      # 秘密情報ファイル（所有者のみ）
 ```
 
-実行用スクリプトでは、秘密情報を読み込んでから `npx -y --ignore-scripts --package base-mcp-jp@0.0.75 base-mcp-jp-daily-report --days 1` を呼びます（定期レポートのコマンド自体はPATHに無くても実行できる形ですが、`npx`（Node.js）自体はcronのPATHで見つかる必要があります。cronのPATHは通常のログインシェルより狭いため、`command -v npx` で確認し、見つからない場合はスクリプト内の `npx` を絶対パスに書き換えてください。版数を固定しているため、更新時はこの版数を上げてください）。スクリプトと秘密情報ファイルはリポジトリへ入れず、ファイル権限を所有者のみに絞ってください。PCやサーバーが止まっている間は実行されません。
+実行用スクリプトでは、秘密情報を読み込んでから `npx -y --ignore-scripts --package base-mcp-jp@0.0.76 base-mcp-jp-daily-report --days 1` を呼びます（定期レポートのコマンド自体はPATHに無くても実行できる形ですが、`npx`（Node.js）自体はcronのPATHで見つかる必要があります。cronのPATHは通常のログインシェルより狭いため、`command -v npx` で確認し、見つからない場合はスクリプト内の `npx` を絶対パスに書き換えてください。版数を固定しているため、更新時はこの版数を上げてください）。スクリプトと秘密情報ファイルはリポジトリへ入れず、ファイル権限を所有者のみに絞ってください。PCやサーバーが止まっている間は実行されません。
 
 ## GitHub Actionsで実行する
 
-[examples/github-actions-daily-report.yml](examples/github-actions-daily-report.yml) を参照してください。コピー先リポジトリの**デフォルトブランチ**へ置いてください（`schedule` はデフォルトブランチ上のworkflowでのみ定期実行され、それ以外のブランチでは手動実行しかできません。fork先では定期実行が無効になっている場合があるため、Actionsタブで有効化されているか確認してください）。Secretsに `BASE_ACCESS_TOKEN` と、通知する場合だけ `BASE_MCP_WEBHOOK_URL` を登録します。例の `env` はSecret未登録だと空文字になります。空文字のまま正常終了するのは `BASE_MCP_WEBHOOK_URL` 側だけ（通知せず正常終了します）で、`BASE_ACCESS_TOKEN` が空文字・未登録の場合は未設定エラーで終了します（通知漏れに気づけないため、通知する場合はSecret登録後に手動実行して通知が届くことを確認してください。通知しない場合は例の `BASE_MCP_WEBHOOK_URL` の行自体を削除してください）。この方法ではトークンを外部の実行環境へ預けることになるため、その保管と権限の条件を確認してから使ってください。例では無人実行で挙動が変わらないよう版数を固定しています（`base-mcp-jp@0.0.75`）。更新時は版数を上げ、最初に手動実行（workflow_dispatch）で通知内容を確認してください。GitHub Actionsの定期実行は、混雑時などに遅延・欠落する場合があります。例のcron時刻はUTCで書きます（`0 0 * * *` が日本時間09:00）。また例は `--days 1` のため、日本時間09:00時点の当日の途中経過（0:00〜09:00）が対象で、前日1日分ではありません（上記「部分日の警告」参照）。遅延して実行された場合は、その実行時刻までの途中経過になります。
+[examples/github-actions-daily-report.yml](examples/github-actions-daily-report.yml) を参照してください。コピー先リポジトリの**デフォルトブランチ**へ置いてください（`schedule` はデフォルトブランチ上のworkflowでのみ定期実行され、それ以外のブランチでは手動実行しかできません。fork先では定期実行が無効になっている場合があるため、Actionsタブで有効化されているか確認してください）。Secretsに `BASE_ACCESS_TOKEN` と、通知する場合だけ `BASE_MCP_WEBHOOK_URL` を登録します。例の `env` はSecret未登録だと空文字になります。空文字のまま正常終了するのは `BASE_MCP_WEBHOOK_URL` 側だけ（通知せず正常終了します）で、`BASE_ACCESS_TOKEN` が空文字・未登録の場合は未設定エラーで終了します（通知漏れに気づけないため、通知する場合はSecret登録後に手動実行して通知が届くことを確認してください。通知しない場合は例の `BASE_MCP_WEBHOOK_URL` の行自体を削除してください）。この方法ではトークンを外部の実行環境へ預けることになるため、その保管と権限の条件を確認してから使ってください。例では無人実行で挙動が変わらないよう版数を固定しています（`base-mcp-jp@0.0.76`）。更新時は版数を上げ、最初に手動実行（workflow_dispatch）で通知内容を確認してください。GitHub Actionsの定期実行は、混雑時などに遅延・欠落する場合があります。例のcron時刻はUTCで書きます（`0 0 * * *` が日本時間09:00）。また例は `--days 1` のため、日本時間09:00時点の当日の途中経過（0:00〜09:00）が対象で、前日1日分ではありません（上記「部分日の警告」参照）。遅延して実行された場合は、その実行時刻までの途中経過になります。
 
 ---
 

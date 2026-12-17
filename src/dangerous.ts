@@ -75,7 +75,7 @@ function legacyCanonical(entry: AuditEntry, seq: number, prevHash: string): stri
 function auditHmacKey(): string | undefined {
   const k = process.env.BASE_MCP_AUDIT_HMAC_KEY;
   if (k === undefined || k === "") return undefined;
-  if (k.length < 16) throw new Error("BASE_MCP_AUDIT_HMAC_KEY は16文字以上で設定してください（値は表示しません）。");
+  if (k.trim().length < 16) throw new Error("BASE_MCP_AUDIT_HMAC_KEY は16文字以上で設定してください（値は表示しません）。");
   return k;
 }
 export function auditHash(entry: AuditEntry, seq: number, prevHash: string): string {

@@ -15,5 +15,5 @@ describe("v0.0.47 候補522-536",()=>{
  it("複製種類在庫とCSV総行数",()=>{expect(cloneDraftPayload({name:"x",price:100,stock:0,variations:[{stock:10}]},{copy_stock:true}).stock).toBe(10);const csv="name,price\n"+Array.from({length:101},(_,i)=>`商品${i},100`).join("\n");expect(validateItemCsv(csv).total_rows).toBe(101);});
  it("季節ゼロ月と価格文字列",()=>{const r=analyzeSeasonality([{status:"ordered",ordered_at:"2026-11-15T00:00:00+09:00",amounts:{total:30000}}] as any,{from:"2026-09-01",to:"2026-11-30"});expect(r.next_month_simple_estimate).toBe(10000);
   const s=analyzeShop([{id:1,name:"a",price:"1000",stock:2,visible:true,detail:"x",images:[{url:"u"}]},{id:2,name:"b",price:2000,stock:3,visible:true,detail:"x",images:[{url:"u"}]}] as any,[]);expect(s.price_stats.min).toBe(1000);});
- it("版数",()=>{expect(JSON.parse(read("package.json")).version).toBe("0.0.75");expect(read("CHANGELOG.md")).toContain("## 0.0.51");});
+ it("版数",()=>{expect(JSON.parse(read("package.json")).version).toBe("0.0.76");expect(read("CHANGELOG.md")).toContain("## 0.0.51");});
 });

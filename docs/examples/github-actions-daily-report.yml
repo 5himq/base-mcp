@@ -23,7 +23,7 @@ jobs:
       # リポジトリのチェックアウトは不要（npmパッケージだけで実行します）
       # --days 1 は前日1日分ではなく、実行時点までの当日の途中経過
       # （09:00 JST実行なら当日0:00〜09:00 JST。遅延時はその時刻まで）
-      - run: npx -y --ignore-scripts --package base-mcp-jp@0.0.75 base-mcp-jp-daily-report --days 1
+      - run: npx -y --ignore-scripts --package base-mcp-jp@0.0.76 base-mcp-jp-daily-report --days 1
         env:
           BASE_ACCESS_TOKEN: ${{ secrets.BASE_ACCESS_TOKEN }}
           # Webhook用Secret未登録だと空文字になり、通知せず正常終了します

@@ -9,6 +9,8 @@
  * - 送信タイムアウト付き
  */
 
+import { createHash } from "node:crypto";
+
 export type WebhookKind = "discord" | "slack";
 
 /** Webhook URLを検証して種別を返す。不正なら日本語エラー（URL値は含めない）。 */
@@ -205,7 +207,7 @@ export async function sendWebhook(
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || !Number.isFinite(totalTimeoutMs) || totalTimeoutMs <= 0) throw new Error("Webhook送信タイムアウトが不正です（正の有限値で指定してください）。送信していません。"); // 判定76 NaNで無制限化しない
   if (!text || !text.trim()) throw new Error("Webhook通知本文が空のため送信しません。");
   if (signal?.aborted) throw cancelledWebhookError(0, countWebhookChunks(text) ?? 1); // #661 送信前に中止
-  const dedupKey = `${process.env.BASE_MCP_WEBHOOK_URL ?? ""}\n${text}`;
+  const dedupKey = createHash("sha256").update(`${process.env.BASE_MCP_WEBHOOK_URL ?? ""}\n${text}`,"utf8").digest("hex"); // 判定79-84 巨大本文をキー保持しない（候補1705）
   let entry = inflightWebhooks.get(dedupKey);
   if (!entry) {
     const controller = new AbortController();

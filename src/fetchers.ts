@@ -73,9 +73,8 @@ export async function fetchOrdersWith(c: BaseClient, from?: string, to?: string,
         if (!Array.isArray(probe?.orders)) throw new Error("注文検索APIの応答 orders が配列ではありませんでした。");
         assertObjectElements(probe.orders, "注文検索"); // 判定66 確認ページの不正要素も打ち切り可能性として扱う（catch側）
         const probeRaw = probe.orders;
-        const probeFresh = probeRaw.filter(o => { const k = uniqueKeyOf(o.unique_key); return k === null || !seen.has(k); }); // 判定70
         // 判定72 確認ページ自体が has_next:true なら、確認ページが空・全重複でも打ち切りとして開示する
-        truncated = probe.pagination?.has_next === true || probeFresh.length > 0 || probeRaw.length >= 200; // 満杯の重複応答は終了確認にならない
+        truncated = probe.pagination?.has_next === true || probeRaw.length > 0; // 判定79-84 probeに行があれば全重複でも未取得分あり得るため打ち切り開示（候補1735）
       } catch { truncated = true; } // 確認できない場合は打ち切り可能性として開示側に倒す
     }
   }

@@ -86,7 +86,7 @@ describe("v0.0.45 候補463-478",()=>{
  });
  it("475/476 文書・doctor・help",()=>{
   const cl=readFileSync("CHANGELOG.md","utf8");const heads=[...cl.matchAll(/^## (\d+\.\d+\.\d+)/gm)].map(m=>m[1]);
-  expect(new Set(heads).size).toBe(heads.length);expect(heads.slice(0,3)).toEqual(["0.0.75","0.0.74","0.0.73"]);
+  expect(new Set(heads).size).toBe(heads.length);expect(heads.slice(0,3)).toEqual(["0.0.76","0.0.75","0.0.74"]);
   const cd=readFileSync("scripts/check-docs.mjs","utf8");expect(cd.indexOf("末尾検査は合格ログより前")).toBeLessThan(cd.indexOf("docs整合性チェック合格"));
   const setup=readFileSync("docs/setup-guide.md","utf8");for(const s of ["--help","--version","BASE_ACCESS_TOKEN","base-mcp-jp-daily-report"])expect(setup).toContain(s);
   expect(buildDoctor({BASE_ACCESS_TOKEN:"1234567890abc",BASE_FOO:"1"} as any,"22.0.0").findings.some(f=>f.code==="unknown_env")).toBe(true);

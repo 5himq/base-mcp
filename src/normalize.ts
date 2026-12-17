@@ -275,19 +275,37 @@ export function normalizeOrder(o: any): any {
     itemsLinesMismatch = a.length !== b.length || a.some((v: string, i: number) => !sigEq(v, b[i])) || itemsJunk || linesJunk;
     if (itemsLinesMismatch) {
       const pool = [...(items ?? [])];
-      items = validLines.map((l: any) => {
-        const gen: any = itemFromLine(l);
-        // 判定65 同一商品IDで種類が複数ある場合は種類ID・種類名が合う行を先に選ぶ（補完の取り違え防止）
-        let idx = pool.findIndex((i: any) => idKeyOf(i.item_id) !== null && idKeyOf(i.item_id) === idKeyOf(gen.item_id)
-          && ((gen.variation_id !== null && idKeyOf(i.variation_id) === idKeyOf(gen.variation_id))
-            || (gen.variation_name && i.variation_name && nameKeyOf(i.variation_name) === nameKeyOf(gen.variation_name)))); /* 判定77 */
-        if (idx < 0) idx = pool.findIndex((i: any) => idKeyOf(i.item_id) !== null && idKeyOf(i.item_id) === idKeyOf(gen.item_id));
-        const match = idx >= 0 ? pool.splice(idx, 1)[0] : undefined;
+      const gens: any[] = validLines.map((l: any) => itemFromLine(l));
+      // 判定65/138 同一商品IDで種類が複数ある場合は、種類ID・種類名が合う
+      // 明細への割当を全明細分先に済ませてから、残りを商品IDだけで補完する。
+      // 1明細ずつ即時割当すると、先行する別種類の明細が後続の種類一致明細の
+      // 補完元（種類ID等）を奪い、誤った種類IDが付く。
+      const matched: any[] = new Array(gens.length);
+      const sameItem = (i: any, gen: any) => idKeyOf(i.item_id) !== null && idKeyOf(i.item_id) === idKeyOf(gen.item_id);
+      const exactVariation = (i: any, gen: any) => sameItem(i, gen)
+        && ((gen.variation_id !== null && idKeyOf(i.variation_id) === idKeyOf(gen.variation_id))
+          || (gen.variation_name && i.variation_name && nameKeyOf(i.variation_name) === nameKeyOf(gen.variation_name))); /* 判定77 */
+      for (const pred of [exactVariation, sameItem]) {
+        gens.forEach((gen: any, gi: number) => {
+          if (matched[gi]) return;
+          const idx = pool.findIndex((i: any) => pred(i, gen));
+          if (idx >= 0) matched[gi] = pool.splice(idx, 1)[0];
+        });
+      }
+      items = gens.map((gen: any, gi: number) => {
+        const match = matched[gi];
         // lines に無い表示情報だけ items 側から補う（数量・価格・合計・状態は lines 優先のまま）
         if (match) {
           if (!gen.name && match.name) { gen.name = match.name; gen.title = match.title ?? match.name; }
-          if (!gen.variation_name && match.variation_name) gen.variation_name = match.variation_name;
-          if (gen.variation_id === null && match.variation_id !== undefined) gen.variation_id = match.variation_id;
+          // 判定138 種類名・種類IDが食い違う相手からは種類情報を補わない
+          // （別種類の種類IDを付けない。商品名の補完は同一商品IDなので可）
+          const variationConflict =
+            (gen.variation_name && match.variation_name && nameKeyOf(gen.variation_name) !== nameKeyOf(match.variation_name))
+            || (gen.variation_id !== null && match.variation_id != null && idKeyOf(gen.variation_id) !== idKeyOf(match.variation_id));
+          if (!variationConflict) {
+            if (!gen.variation_name && match.variation_name) gen.variation_name = match.variation_name;
+            if (gen.variation_id === null && match.variation_id !== undefined) gen.variation_id = match.variation_id;
+          }
         }
         return gen;
       });
@@ -378,7 +396,7 @@ export function normalizeOrder(o: any): any {
       : validCount, // #655 明細なしでも負数・小数の item_count は不明（null）
     item_count_unknown_lines: unknownQtyLines,
     items_lines_mismatch: itemsLinesMismatch, // #846
-    ...(itemsLinesMismatch ? { items_lines_mismatch_source: itemsLinesMismatchSource, items_lines_mismatch_note: `明細形状同士が食い違っていたため、${itemsLinesMismatchSource} の有効明細を優先しました（ツール間の数量一致のため）。` } : {}),
+    ...(itemsLinesMismatch ? { items_lines_mismatch_source: itemsLinesMismatchSource, items_lines_mismatch_counts: { items: validItems.length, lines: validLines.length }, items_lines_mismatch_note: `明細形状同士が食い違っていたため、${itemsLinesMismatchSource} の有効明細を優先しました（ツール間の数量一致のため）。` } : {}),
     item_count_invalid: !items?.length && rawItemCount !== undefined && validCount === null,
     ...(items ? { items } : {}), ...(lines ? { lines } : {}),
     dispatched: orderStatusKey(o) === "dispatched", // #763 #963 判定74/75 shipped別名も含め正規キーと一致させる

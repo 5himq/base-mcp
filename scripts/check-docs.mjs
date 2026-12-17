@@ -247,8 +247,8 @@ check(!/const \{ orders \} = await fetchOrders/.test(serverTs), "src/server.ts �
       `${file} の検証の限界がライセンスより後ろにあります（末尾埋没防止）`);
     check(text.includes("--readonly"), `${file} に読み取り専用既定の案内がありません`);
   }
-  check(ja.includes("注文0件") && ja.includes("実ショップで実行していません"),
-    "README.md の実測限界に実測範囲（注文0件）と書き込み未実測の明記がありません");
+  check(ja.includes("注文0件") && ja.includes("残り7件は注文が無いため未実測"),
+    "README.md の実測限界に実測範囲（注文0件）と注文系書き込み未実測の明記がありません");
   const common = [...profileTs.match(/const COMMON = \[(.*?)\]/s)[1].matchAll(/"([a-z0-9_]+)"/g)].map((m) => m[1]);
   for (const name of ["catalog", "orders", "analytics", "marketing"]) {
     const body = profileTs.match(new RegExp(`${name}: \\[([\\s\\S]*?)\\n  \\]`))[1];
@@ -258,7 +258,7 @@ check(!/const \{ orders \} = await fetchOrders/.test(serverTs), "src/server.ts �
   }
   check(typeof pkg.description === "string" && pkg.description.length <= 100 && pkg.description.startsWith("BASE"),
     "package.json description は BASE で始まる100文字以内にしてください（npm検索で切れるため）");
-  for (const kw of ["mcp", "base", "在庫管理", "未発送", "売上集計", "ネットショップ"]) {
+  for (const kw of ["mcp", "base", "在庫管理", "在庫", "未発送", "売上集計", "ネットショップ"]) {
     check((pkg.keywords ?? []).includes(kw), `package.json keywords に必須語 ${kw} がありません`);
   }
   check(!(JSON.parse(read("manifest.json")).keywords ?? []).includes("thebase"), "manifest.json keywords に旧称由来の語 thebase が残っています");
@@ -473,9 +473,9 @@ for (const e of (serverJson.packages?.[0]?.environmentVariables ?? [])) check("i
     "server.json packageArguments に読み取り専用既定（--readonly）がありません");
   // 624/625 配布状態・文書リンク方針（日英・index・llms）
   for (const [f, text, needles] of [
-    ["README.md", ja, ["配布状態", "レジストリへの掲載は準備中", "文書リンクの方針"]],
-    ["README.en.md", en, ["Distribution status", "registry listing is still in preparation", "Documentation link policy"]],
-    ["index.html", indexHtml, ["配布状態", "掲載は準備中"]],
+    ["README.md", ja, ["配布状態", "公式MCPレジストリにも掲載済み", "文書リンクの方針"]],
+    ["README.en.md", en, ["Distribution status", "listed on the official MCP registry", "Documentation link policy"]],
+    ["index.html", indexHtml, ["配布状態", "公式MCPレジストリにも掲載済み"]],
     ["llms.txt", llms, ["配布状態", "文書リンクの方針"]],
   ]) for (const n of needles) check(text.includes(n), `${f} に配布状態/リンク方針の明記（${n}）がありません`);
   // 626/636 index JSON-LD parse・OS主張・og/twitter・sitemap/robots・BASE Developersリンク
@@ -568,6 +568,24 @@ for (const e of (serverJson.packages?.[0]?.environmentVariables ?? [])) check("i
   const cliTs = read("src/cli.ts");
   const cliFlags = [...new Set([...cliTs.matchAll(/case "(--[a-z-]+)":/g)].map((m) => m[1]))];
   for (const flag of cliFlags) check(setup.includes(flag), `docs/setup-guide.md に CLIフラグ ${flag} の記載がありません（cli.ts照合）`);
+  // 判定148 #1856 VALUE_FLAGS だけに追加された値付きフラグも検出する
+  // （case 追加漏れ＝未実装フラグ、setup-guide 記載漏れの両方を不合格にする）
+  const valueFlagsDecl = cliTs.match(/const VALUE_FLAGS = \[([^\]]*)\]/)?.[1] ?? "";
+  const valueFlags = [...valueFlagsDecl.matchAll(/"(--[a-z-]+)"/g)].map((m) => m[1]);
+  check(valueFlags.length > 0, "src/cli.ts の VALUE_FLAGS を読み取れません（cli.ts照合）");
+  for (const flag of valueFlags) {
+    check(cliFlags.includes(flag), `src/cli.ts の VALUE_FLAGS ${flag} に対応する case がありません（cli.ts照合）`);
+    check(setup.includes(flag), `docs/setup-guide.md に値付きCLIフラグ ${flag} の記載がありません（VALUE_FLAGS照合）`);
+  }
+  // 判定148 #1857 BASE_MCP_READONLY=0/false だけで読み取り専用を解除できる
+  // という誤記を検出する（レジストリ既定の --readonly 引数削除が必須）。
+  // setup-guide には CLI 明示指定が環境変数より優先される旨の明記を要求する。
+  check(setup.includes("CLIの明示指定は `BASE_MCP_READONLY` より優先"),
+    "docs/setup-guide.md に CLI 明示指定が BASE_MCP_READONLY より優先される旨の明記がありません");
+  const readonlyMisleading = /BASE_MCP_READONLY\s*=\s*(?:0|false)[^。\n]{0,40}(?:書き込み可能|書き込みが有効|読み取り専用(?:を|が)解除|解除(?:でき|され)ます)/;
+  for (const f of ["README.md", "README.en.md", "llms.txt", "docs/setup-guide.md"])
+    check(!readonlyMisleading.test(read(f)),
+      `${f} に BASE_MCP_READONLY=0/false だけで読み取り専用を解除できる旨の誤記があります（--readonly 引数の削除が必要です）`);
   // 644 CI配布検証
   const ci = read(".github/workflows/ci.yml");
   for (const needle of ["check-pack", "check-server-json.mjs", "daily-report.mjs --dry-run", "--print-config=", "check-api-spec.mjs", "integration-test.mjs"]) {
@@ -678,6 +696,9 @@ for (const e of (serverJson.packages?.[0]?.environmentVariables ?? [])) check("i
     `manifest.json descriptionのreadonly件数が実数${readonlyCount}件と一致しません（#715/#788）`);
   check((serverJson.packages?.[0]?.packageArguments?.[0]?.description ?? "").includes(`${readonlyCount} of ${toolCount} tools`),
     `server.json packageArguments説明のreadonly件数が実数（${readonlyCount} of ${toolCount}）と一致しません（#715/#788）`);
+  // 判定114: 英語表記だけでなく日本語「N件中M件」も実数と照合する
+  check((serverJson.packages?.[0]?.packageArguments?.[0]?.description ?? "").includes(`${toolCount}件中${readonlyCount}件`),
+    `server.json packageArguments説明のreadonly件数（日本語）が実数（${toolCount}件中${readonlyCount}件）と一致しません（判定114）`);
   // 716 docs索引のルート文書案内
   for (const n of ["CHANGELOG.md","README.en.md","server.json","manifest.json"])
     check(read("docs/README.md").includes(n), `docs/README.md 索引に${n}がありません（#716）`);
@@ -1206,24 +1227,26 @@ for (const e of (serverJson.packages?.[0]?.environmentVariables ?? [])) check("i
   }
 
   // 872 実測範囲・未実測・時期を日英/llms/index で横断照合（正本 verification-log）
+  // 2026-12-14 全37件実測: 29件実測・注文詳細1件は404形状のみ・注文系書き込み7件は注文なしで未実測。
   {
     const vlog = read("docs/verification-log.md");
-    const m = vlog.match(/読み取り系(\d+)エンドポイント中(\d+)件/);
-    check(Boolean(m), "docs/verification-log.md に実測範囲（読み取り系N件中M件）がありません（#872）");
-    const total = m?.[1], done = m?.[2], rest = String(Number(total) - Number(done));
-    check(vlog.includes(`残り${rest}件は未実測`) && vlog.includes("2026-12-13")
+    const m = vlog.match(/全(\d+)エンドポイント中(\d+)件/);
+    check(Boolean(m), "docs/verification-log.md に実測範囲（全Nエンドポイント中M件）がありません（#872）");
+    const total = m?.[1], done = m?.[2];
+    check(vlog.includes("2026-12-14")
       && vlog.includes("テスト商品1件・注文0件・カテゴリ0件")
-      && vlog.includes("一次記録に残っていない"),
-      "docs/verification-log.md に未実測件数・時期・ショップ条件・内訳不明の明記がそろっていません（#872）");
+      && vlog.includes("対象なしのため未実測")
+      && vlog.includes("404エラー応答形状"),
+      "docs/verification-log.md に未実測理由・時期・ショップ条件・部分実測の明記がそろっていません（#872）");
     for (const [f, text] of [["README.md", ja], ["llms.txt", llms], ["index.html", indexHtml]]) {
-      const occurrences = [...text.matchAll(/読み取り系(\d+)エンドポイント中(\d+)件/g)];
+      const occurrences = [...text.matchAll(/全(\d+)エンドポイント中(\d+)件/g)];
       check(occurrences.length >= (f === "index.html" ? 2 : 1)
         && occurrences.every((o) => o[1] === total && o[2] === done)
-        && text.includes(`残り${rest}件は未実測`) && text.includes("2026-12-13"),
-        `${f} の実測数字（${total}件中${done}件・未実測${rest}件・2026-12-13）が verification-log と一致しません（#872）`);
+        && text.includes("残り7件は注文が無いため未実測") && text.includes("2026-12-14"),
+        `${f} の実測数字（全${total}件中${done}件・未実測7件・2026-12-14）が verification-log と一致しません（#872）`);
     }
-    check(en.includes(`${done} of ${total} read endpoints`)
-      && en.includes(`other ${rest} read endpoints are not verified`) && en.includes("2026-12-13"),
+    check(en.includes(`${done} of ${total} endpoints`)
+      && en.includes("other 7 order-write endpoints are not verified") && en.includes("2026-12-14"),
       "README.en.md の実測数字が verification-log と一致しません（#872）");
     check(!indexHtml.includes("読み取り系の一部"),
       "index.html に曖昧な実測表現（読み取り系の一部）が残っています（#872）");
@@ -1380,7 +1403,7 @@ for (const e of (serverJson.packages?.[0]?.environmentVariables ?? [])) check("i
       .map((m) => { try { return JSON.parse(m[1]); } catch { return null; } })
       .find((x) => x?.["@type"] === "FAQPage");
     const verify = (faqLd?.mainEntity ?? []).find((e) => e.name === "どこまで検証されていますか？")?.acceptedAnswer?.text ?? "";
-    check(verify.includes("テスト商品1件・注文0件・カテゴリ0件の検証用ショップに対する"),
+    check(verify.includes("テスト商品1件・注文0件・カテゴリ0件の検証用ショップに対して"),
       "index.html 検証FAQ（JSON-LD）に本文と同じショップ条件がありません（判定60）");
   }
 
@@ -1524,8 +1547,11 @@ for (const e of (serverJson.packages?.[0]?.environmentVariables ?? [])) check("i
     const versionFiles = ["README.md", "README.en.md", "index.html", "llms.txt",
       "package.json", "package-lock.json", "server.json", "manifest.json",
       "src/server.ts", "CHANGELOG.md", "docs/examples/github-actions-daily-report.yml",
-      ".github/ISSUE_TEMPLATE/bug_report.yml", ".github/ISSUE_TEMPLATE/question.yml", ".github/ISSUE_TEMPLATE/question.yml",
+      ".github/ISSUE_TEMPLATE/bug_report.yml", ".github/ISSUE_TEMPLATE/question.yml",
       ...readdirSync(join(root, "docs")).filter((n) => n.endsWith(".md")).map((n) => `docs/${n}`)];
+    // versionFiles重複検査（判定150）: 同一パスの二重列挙は保守時の片側残りを招くため不合格にする
+    check(new Set(versionFiles).size === versionFiles.length,
+      "check-docs の versionFiles に重複したパスがあります（判定150）");
     for (const f of versionFiles) {
       if (!read(f).includes(version)) continue;
       check(contrib.includes(f),
@@ -1904,7 +1930,7 @@ for (const e of (serverJson.packages?.[0]?.environmentVariables ?? [])) check("i
   {
     const packMcpb = read("scripts/pack-mcpb.mjs");
     const cli = packMcpb.match(/const MCPB_CLI = "([^"]+)"/)?.[1] ?? "";
-    check(/^@[\w.-]+\/[\w.-]+@\d+\.\d+\.\d+$/.test(cli),
+    check(/^@[\w.-]+\/[\w.-]+@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(cli),
       `scripts/pack-mcpb.mjs 外部CLIが名前@版数で固定されていません（現在: ${cli}、#1099）`);
     check(read(".github/dependabot.yml").includes("Dependabotの対象外のため、月次で上流の新版を確認し")
       && contrib.includes("## 外部CLIの固定と定期確認")

@@ -124,7 +124,7 @@ describe("判定64 配布・文書（1088〜1104）", () => {
 
   it("1099 固定外部CLIは名前@版数で定期確認手順がある", () => {
     const cli = read("scripts/pack-mcpb.mjs").match(/const MCPB_CLI = "([^"]+)"/)?.[1] ?? "";
-    expect(cli).toMatch(/^@[\w.-]+\/[\w.-]+@\d+\.\d+\.\d+$/);
+    expect(cli).toMatch(/^@[\w.-]+\/[\w.-]+@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/);
     expect(read(".github/dependabot.yml")).toContain("月次で上流の新版を確認し");
     expect(read("CONTRIBUTING.md")).toContain("## 外部CLIの固定と定期確認");
   });

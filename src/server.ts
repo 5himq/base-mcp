@@ -66,7 +66,7 @@ import {
 } from "./snapshot.js";
 
 export const SERVER_NAME = "base-mcp-jp";
-export const SERVER_VERSION = "0.0.75";
+export const SERVER_VERSION = "0.0.76";
 
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -188,6 +188,26 @@ export function createServer(initialClient: BaseClient, options: ServerOptions =
   const callContext = new AsyncLocalStorage<CallContext>();
   const pinnedClient = (): BaseClient => callContext.getStore()?.client ?? client;
   const pinnedProfile = (): string => callContext.getStore()?.profile ?? activeProfile;
+
+  // 実測2026-12-14: POST /api/items は type と item_tax_type が必須で、
+  // stock / visible は未認識キーとして400になる。作成直後は非公開で、
+  // 応答は {item_id} のみ。在庫は作成後に PUT stock で設定する。
+  async function createItemViaApi(payload: Record<string, unknown>): Promise<unknown> {
+    const { stock, visible: _visible, ...rest } = payload as Record<string, unknown> & { stock?: unknown };
+    const apiPayload = {
+      type: "normal",
+      item_tax_type: rest.item_tax_type === "reduced" ? "reduced" : "standard",
+      ...rest,
+    };
+    const created = await pinnedClient().post("/api/items", apiPayload) as Record<string, unknown> | null;
+    const itemId = created && typeof created === "object"
+      ? (created.item_id ?? created.id) : undefined;
+    const stockCount = typeof stock === "number" && Number.isInteger(stock) && stock > 0 ? stock : 0;
+    if (stockCount > 0 && (typeof itemId === "number" || typeof itemId === "string")) {
+      await pinnedClient().put(`/api/items/${itemId}/stock`, { count: stockCount });
+    }
+    return created;
+  }
 
   async function fetchItems(c: BaseClient, maxItems: number, visible?: boolean): Promise<ItemLike[]> {
     return fetchItemsWith(c, maxItems, visible); // #417 同一バッチ重複排除・打ち切り整合
@@ -928,7 +948,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
         if (!envFlag(process.env.BASE_MCP_ENABLE_WRITE)) {
           return err(new Error("書き込みは無効です。環境変数 BASE_MCP_ENABLE_WRITE=1 を設定し、items.create スコープのトークンを使ってください。"));
         }
-        const created = await pinnedClient().post("/api/items", payload);
+        const created = await createItemViaApi(payload);
         const snapshot = creationSnapshot("create_item_draft", args.name, { existed: false }, "delete_item",
           "作成前は存在しませんでした。戻す（消す）場合は、作成された商品IDを指定して delete_item（危険操作・既定無効）で削除してください。非公開のまま放置してもショップには表示されません。");
         return ok({ dry_run: false, created_visible: false, item: compactValue(created), ...withUndo(snapshot) });
@@ -945,7 +965,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
       "未発送注文を古い順に抽出し、SlackまたはDiscordのWebhookへ通知します。注文者情報は含めません（注文キー・経過日数・金額のみ）。" +
       "dry_run既定trueで、dry_run（プレビュー）ではWebhook URLは不要です。実送信時（confirm=trueかつdry_run=false）のみ環境変数BASE_MCP_WEBHOOK_URLが必須です。必要なスコープ: orders.read。",
     inputSchema: {
-      min_age_days: z.number().int().min(0).max(365).optional().describe("この日数以上滞留した未発送だけ通知（日、既定0日=全件）。"),
+      min_age_days: z.number().int().min(0).max(365).optional().describe("この日数以上滞留した未発送だけ通知（日、既定0日=全件）。日時不明の注文は1日以上指定時は含めません。"),
       ordered_from_date: dateString().optional().describe("検索開始日（YYYY-MM-DD、JST）。省略時は終了日の3ヶ月前。"),
       ordered_to_date: dateString().optional().describe("検索終了日（YYYY-MM-DD、JST）。省略時は当日。"),
       ...notifyArgs,
@@ -1655,7 +1675,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     const gate = writeGate(args.confirm, args.confirm_profile); if (gate) return gate;
     const results = [];
     for (const payload of payloads) {
-      try { results.push({ name: payload.name, ok: true, item: compactValue(await pinnedClient().post("/api/items", payload)) }); }
+      try { results.push({ name: payload.name, ok: true, item: compactValue(await createItemViaApi(payload)) }); }
       catch (ex) { results.push({ name: payload.name, ok: false, error: ex instanceof Error ? ex.message : String(ex) }); }
     }
     const snapshot = creationSnapshot("bulk_create_item_drafts", `${payloads.length}件`, { existed: false }, "delete_item",
@@ -2701,7 +2721,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     if(!args.confirm) { attachPreviewState(cloneStateKey(source)); return ok({dry_run:true,source_item_id:args.item_id,payload,preview_expires_at:previewExpiresAtIso(),not_copied:["variations","images","categories","identifier（new_identifier指定時を除く）"],note:"プレビューです。作成するにはconfirm=trueを指定してください。作成しても非公開です。プレビュー後に複製元が変化した場合・有効期限（10分）を過ぎた場合は再プレビューが必要です。"}); }
     const gate=writeGate(args.confirm,args.confirm_profile); if(gate) return gate;
     const boundClone=boundPreviewState(); if(boundClone!==undefined && boundClone!==cloneStateKey(source)) return previewStateChangedError(); // #589
-    const created=await pinnedClient().post("/api/items",payload);
+    const created=await createItemViaApi(payload);
     const snapshot=creationSnapshot("clone_item_draft",payload.name,{existed:false,source_item_id:args.item_id},"delete_item","複製で作成した下書きです。戻す場合は作成された商品IDを指定して delete_item（危険操作・既定無効）で削除してください。");
     return ok({dry_run:false,source_item_id:args.item_id,created_visible:false,item:compactValue(created),...withUndo(snapshot)});
   }catch(e){return err(e);}});
@@ -2730,7 +2750,7 @@ const items = await fetchItems(pinnedClient(), maxItems, args.include_hidden ===
     const payloads=v.drafts.map((d:any)=>({...d,visible:false}));
     if(!args.confirm) return ok({dry_run:true,count:payloads.length,payloads,note:"全て非公開で作成されます。実行するにはconfirm=trueを指定してください。"});
     const gate=writeGate(args.confirm,args.confirm_profile); if(gate) return gate;
-    const results=[]; for(const payload of payloads){ try{results.push({name:payload.name,ok:true,item:compactValue(await pinnedClient().post("/api/items",payload))});}catch(ex){results.push({name:payload.name,ok:false,error:ex instanceof Error?ex.message:String(ex)});} }
+    const results=[]; for(const payload of payloads){ try{results.push({name:payload.name,ok:true,item:compactValue(await createItemViaApi(payload))});}catch(ex){results.push({name:payload.name,ok:false,error:ex instanceof Error?ex.message:String(ex)});} }
     return ok({dry_run:false,succeeded:results.filter(r=>r.ok).length,failed:results.filter(r=>!r.ok).length,results});
   }catch(e){return err(e);}});
 
