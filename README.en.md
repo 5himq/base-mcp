@@ -1,5 +1,7 @@
 # base-mcp-jp — Manage your BASE shop by talking to an AI
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-5himq-base-mcp-jp-84508e58/badge.svg)](https://www.tensorblock.co/mcp/servers/github-5himq-base-mcp-jp-84508e58)
+
 [![npm](https://img.shields.io/npm/v/base-mcp-jp)](https://www.npmjs.com/package/base-mcp-jp)
 [![CI](https://github.com/5himq/base-mcp-jp/actions/workflows/ci.yml/badge.svg)](https://github.com/5himq/base-mcp-jp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
